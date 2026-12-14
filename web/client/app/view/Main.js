@@ -1,0 +1,111 @@
+Ext.define('LivePersonalTool.view.Main', {
+  extend: 'Ext.container.Viewport',
+  alias: 'widget.lpt-main',
+  layout: 'border',
+
+  initComponent: function () {
+    var me = this;
+    me.listeners = {
+      afterrender: function () {
+        me.syncNavigationWidth(Ext.Element.getViewportWidth());
+      },
+      resize: function (viewport, width) {
+        me.syncNavigationWidth(width);
+      }
+    };
+    me.items = [{
+      region: 'north',
+      xtype: 'toolbar',
+      height: 58,
+      cls: 'lpt-header',
+      items: [
+        { xtype: 'component', html: '<b>Live Personal Tool</b>', width: 230 },
+        { xtype: 'tbfill' },
+        { xtype: 'component', itemId: 'syncSummary', html: 'Local data ready', cls: 'lpt-sync-summary' },
+        {
+          text: 'Google Drive Sync',
+          iconCls: 'x-fa fa-refresh',
+          handler: function () { me.setPage('sync'); }
+        },
+        {
+          text: 'Profile',
+          iconCls: 'x-fa fa-user',
+          handler: function () { me.setPage('profile'); }
+        }
+      ]
+    }, {
+      region: 'west',
+      itemId: 'navigation',
+      width: 225,
+      split: false,
+      collapsible: true,
+      collapsed: Ext.Element.getViewportWidth() <= 720,
+      title: 'Workspace',
+      cls: 'lpt-nav',
+      bodyStyle: 'background:#1b3550',
+      items: [{
+        xtype: 'container',
+        padding: 10,
+        defaults: {
+          xtype: 'button',
+          width: '100%',
+          margin: '3 0',
+          scale: 'medium',
+          toggleGroup: 'lpt-nav',
+          enableToggle: true,
+          handler: function (button) { me.setPage(button.pageKey); }
+        },
+        items: [
+          { text: 'Overview', pageKey: 'dashboard', pressed: true },
+          { text: 'Fit Track', pageKey: 'fit' },
+          { text: 'Vehicle Maintenance', pageKey: 'vehicle' },
+          { text: 'Credit Loan Monitor', pageKey: 'loan' },
+          { text: 'Profile Settings', pageKey: 'profile' },
+          { text: 'Backup & Restore', pageKey: 'backup' },
+          { text: 'Sync & Conflicts', pageKey: 'sync' }
+        ]
+      }]
+    }, {
+      region: 'center',
+      xtype: 'container',
+      itemId: 'pageHost',
+      cls: 'lpt-content',
+      layout: 'card',
+      items: [
+        { xtype: 'lpt-dashboard', itemId: 'dashboard' },
+        { xtype: 'lpt-fit', itemId: 'fit' },
+        { xtype: 'lpt-vehicle', itemId: 'vehicle' },
+        { xtype: 'lpt-loan', itemId: 'loan' },
+        { xtype: 'lpt-profile', itemId: 'profile' },
+        { xtype: 'lpt-backup', itemId: 'backup' },
+        { xtype: 'lpt-sync', itemId: 'sync' }
+      ]
+    }];
+    me.callParent();
+    me.setPage('dashboard');
+  },
+
+  setPage: function (key) {
+    var host = this.down('#pageHost');
+    var page = host.down('#' + key);
+    if (page) {
+      host.setActiveItem(page);
+      if (page.refreshData) {
+        page.refreshData();
+      }
+    }
+  },
+
+  syncNavigationWidth: function (width) {
+    var navigation = this.down('#navigation');
+    if (!navigation) {
+      return;
+    }
+
+    if (width <= 720 && !navigation.collapsed) {
+      navigation.collapse();
+    } else if (width > 720 && navigation.collapsed) {
+      navigation.expand();
+    }
+  }
+});

@@ -1,0 +1,15 @@
+{
+  "name": "LivePersonalTool",
+  "namespace": "LivePersonalTool",
+  "version": "1.0.0",
+  "framework": "ext",
+  "toolkit": "classic",
+  "theme": "theme-triton",
+  "requires": ["charts"],
+  "js": [
+    { "path": "app.js", "bundle": true }
+  ],
+  "css": [
+    { "path": "resources/app.css" }
+  ]
+}

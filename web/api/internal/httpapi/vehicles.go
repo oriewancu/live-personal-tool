@@ -1,0 +1,494 @@
+package httpapi
+
+import (
+	"database/sql"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"live-personal-tool/web/api/internal/database"
+)
+
+func (s *Server) registerVehicleRoutes(api *gin.RouterGroup) {
+	api.GET("/vehicles", s.listVehicles)
+	api.POST("/vehicles", s.createVehicle)
+	api.GET("/maintenance-categories", s.listMaintenanceCategories)
+	api.POST("/maintenance-categories", s.createMaintenanceCategory)
+	api.GET("/maintenance/dashboard", s.maintenanceDashboard)
+	api.GET("/maintenance", s.listMaintenance)
+	api.POST("/maintenance", s.createMaintenance)
+	api.GET("/maintenance/:id/images", s.listMaintenanceImages)
+	api.POST("/maintenance/:id/images", s.uploadMaintenanceImage)
+}
+
+func (s *Server) listVehicles(c *gin.Context) {
+	rows, err := s.DB.QueryContext(c, `SELECT id, name, license_plate, vehicle_type, location
+		FROM vehicles WHERE is_deleted=0 ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer rows.Close()
+	results := make([]gin.H, 0)
+	for rows.Next() {
+		var id, name, plate, kind, location string
+		if err := rows.Scan(&id, &name, &plate, &kind, &location); err != nil {
+			serverError(c, err)
+			return
+		}
+		results = append(results, gin.H{"id": id, "name": name, "licensePlate": plate, "vehicleType": kind, "location": location})
+	}
+	if err := rows.Err(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, results)
+}
+
+func (s *Server) createVehicle(c *gin.Context) {
+	var input struct {
+		Name         string `json:"name"`
+		LicensePlate string `json:"licensePlate"`
+		VehicleType  string `json:"vehicleType"`
+		Location     string `json:"location"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name, input.LicensePlate = strings.TrimSpace(input.Name), strings.TrimSpace(input.LicensePlate)
+	input.VehicleType = strings.ToLower(strings.TrimSpace(input.VehicleType))
+	if input.Name == "" || input.LicensePlate == "" {
+		writeError(c, http.StatusBadRequest, "vehicle name and license plate are required")
+		return
+	}
+	if input.VehicleType != "motorcycle" && input.VehicleType != "car" {
+		writeError(c, http.StatusBadRequest, "vehicle type must be motorcycle or car")
+		return
+	}
+	id, err := newID()
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	_, err = s.DB.ExecContext(c, `INSERT INTO vehicles(id,name,license_plate,vehicle_type,location,updated_at,last_modified_by)
+		VALUES(?,?,?,?,?,?,?)`, id, input.Name, input.LicensePlate, input.VehicleType, strings.TrimSpace(input.Location),
+		database.Timestamp(), clientID(c))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+func (s *Server) listMaintenanceCategories(c *gin.Context) {
+	rows, err := s.DB.QueryContext(c, `SELECT id,name,period_months,interval_km FROM maintenance_categories
+		WHERE is_deleted=0 ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer rows.Close()
+	results := make([]gin.H, 0)
+	for rows.Next() {
+		var id, name string
+		var months, interval sql.NullInt64
+		if err := rows.Scan(&id, &name, &months, &interval); err != nil {
+			serverError(c, err)
+			return
+		}
+		results = append(results, gin.H{
+			"id": id, "name": name, "periodMonths": nullInt(months), "intervalKm": nullInt(interval),
+		})
+	}
+	if err := rows.Err(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, results)
+}
+
+func (s *Server) createMaintenanceCategory(c *gin.Context) {
+	var input struct {
+		Name         string `json:"name"`
+		PeriodMonths *int   `json:"periodMonths"`
+		IntervalKM   *int64 `json:"intervalKm"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" {
+		writeError(c, http.StatusBadRequest, "category name is required")
+		return
+	}
+	if input.PeriodMonths != nil && *input.PeriodMonths < 1 {
+		writeError(c, http.StatusBadRequest, "period must be positive")
+		return
+	}
+	if input.IntervalKM != nil && *input.IntervalKM < 1 {
+		writeError(c, http.StatusBadRequest, "odometer interval must be positive")
+		return
+	}
+	id, err := newID()
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	_, err = s.DB.ExecContext(c, `INSERT INTO maintenance_categories(id,name,period_months,interval_km,updated_at,last_modified_by)
+		VALUES(?,?,?,?,?,?)`, id, input.Name, input.PeriodMonths, input.IntervalKM, database.Timestamp(), clientID(c))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+func (s *Server) maintenanceDashboard(c *gin.Context) {
+	period := c.DefaultQuery("period", "month")
+	if period != "month" && period != "year" {
+		writeError(c, http.StatusBadRequest, "period must be month or year")
+		return
+	}
+	now := time.Now().UTC()
+	from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if period == "year" {
+		from = time.Date(now.Year(), 1, 1, 0, 0, 0, 0, time.UTC)
+	}
+	query := `SELECT COUNT(DISTINCT v.id), COALESCE(SUM(sp.total),0)+COALESCE(SUM(sf.total),0)
+		FROM vehicles v
+		LEFT JOIN maintenance_records m ON m.vehicle_id=v.id AND m.is_deleted=0 AND m.performed_on>=?
+		LEFT JOIN (SELECT maintenance_id, SUM(ROUND(quantity*unit_price_idr)) total
+			FROM maintenance_spare_parts WHERE is_deleted=0 GROUP BY maintenance_id) sp ON sp.maintenance_id=m.id
+		LEFT JOIN (SELECT maintenance_id, SUM(price_idr) total
+			FROM maintenance_service_fees WHERE is_deleted=0 GROUP BY maintenance_id) sf ON sf.maintenance_id=m.id
+		WHERE v.is_deleted=0`
+	args := []any{from.Format("2006-01-02")}
+	if vehicleID := c.Query("vehicleId"); vehicleID != "" {
+		query += ` AND v.id=?`
+		args = append(args, vehicleID)
+	}
+	var vehicleCount int
+	var expenditure int64
+	if err := s.DB.QueryRowContext(c, query, args...).Scan(&vehicleCount, &expenditure); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"vehicleCount":   vehicleCount,
+		"expenditureIDR": expenditure,
+		"period":         period,
+	})
+}
+
+func (s *Server) listMaintenance(c *gin.Context) {
+	query := `SELECT m.id,m.performed_on,m.vehicle_id,v.name,v.license_plate,m.category_id,cat.name,
+		m.maintenance_name,m.odometer_km,m.target_date,m.target_odometer_km,m.notes,
+		COALESCE(sp.total,0)+COALESCE(sf.total,0) total_idr
+		FROM maintenance_records m
+		JOIN vehicles v ON v.id=m.vehicle_id AND v.is_deleted=0
+		JOIN maintenance_categories cat ON cat.id=m.category_id AND cat.is_deleted=0
+		LEFT JOIN (SELECT maintenance_id,SUM(ROUND(quantity*unit_price_idr)) total FROM maintenance_spare_parts WHERE is_deleted=0 GROUP BY maintenance_id) sp ON sp.maintenance_id=m.id
+		LEFT JOIN (SELECT maintenance_id,SUM(price_idr) total FROM maintenance_service_fees WHERE is_deleted=0 GROUP BY maintenance_id) sf ON sf.maintenance_id=m.id
+		WHERE m.is_deleted=0`
+	args := make([]any, 0)
+	if search := strings.TrimSpace(c.Query("search")); search != "" {
+		query += ` AND m.maintenance_name LIKE ?`
+		args = append(args, "%"+search+"%")
+	}
+	if id := c.Query("vehicleId"); id != "" {
+		query += ` AND m.vehicle_id=?`
+		args = append(args, id)
+	}
+	if id := c.Query("categoryId"); id != "" {
+		query += ` AND m.category_id=?`
+		args = append(args, id)
+	}
+	if date := c.Query("from"); date != "" {
+		if err := validateDate(date); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		query += ` AND m.performed_on>=?`
+		args = append(args, date)
+	}
+	if date := c.Query("to"); date != "" {
+		if err := validateDate(date); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		query += ` AND m.performed_on<=?`
+		args = append(args, date)
+	}
+	if from, to := c.Query("from"), c.Query("to"); from != "" && to != "" && from > to {
+		writeError(c, http.StatusBadRequest, "from date must not be after to date")
+		return
+	}
+	limit := 10
+	if raw := c.Query("limit"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 500 {
+			writeError(c, http.StatusBadRequest, "limit must be between 1 and 500")
+			return
+		}
+		limit = value
+	}
+	query += ` ORDER BY m.performed_on DESC,m.updated_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.DB.QueryContext(c, query, args...)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer rows.Close()
+	results := make([]gin.H, 0)
+	for rows.Next() {
+		var id, performedOn, vehicleID, vehicleName, plate, categoryID, categoryName, name, notes string
+		var odometer, targetOdometer sql.NullInt64
+		var targetDate sql.NullString
+		var total int64
+		if err := rows.Scan(&id, &performedOn, &vehicleID, &vehicleName, &plate, &categoryID, &categoryName,
+			&name, &odometer, &targetDate, &targetOdometer, &notes, &total); err != nil {
+			serverError(c, err)
+			return
+		}
+		results = append(results, gin.H{
+			"id": id, "performedOn": performedOn, "vehicleId": vehicleID, "vehicleName": vehicleName,
+			"licensePlate": plate, "categoryId": categoryID, "categoryName": categoryName, "name": name,
+			"odometerKm": nullInt(odometer), "targetDate": nullString(targetDate),
+			"targetOdometerKm": nullInt(targetOdometer), "notes": notes, "totalCostIDR": total,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, results)
+}
+
+type costLineInput struct {
+	Name         string  `json:"name"`
+	Quantity     float64 `json:"quantity"`
+	UnitPriceIDR int64   `json:"unitPriceIdr"`
+	PriceIDR     int64   `json:"priceIdr"`
+}
+
+func (s *Server) createMaintenance(c *gin.Context) {
+	var input struct {
+		VehicleID        string          `json:"vehicleId"`
+		CategoryID       string          `json:"categoryId"`
+		Name             string          `json:"name"`
+		PerformedOn      string          `json:"performedOn"`
+		OdometerKM       *int64          `json:"odometerKm"`
+		TargetDate       *string         `json:"targetDate"`
+		TargetOdometerKM *int64          `json:"targetOdometerKm"`
+		Notes            string          `json:"notes"`
+		SpareParts       []costLineInput `json:"spareParts"`
+		ServiceFees      []costLineInput `json:"serviceFees"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || input.VehicleID == "" || input.CategoryID == "" {
+		writeError(c, http.StatusBadRequest, "vehicle, category, and maintenance name are required")
+		return
+	}
+	if err := validateDate(input.PerformedOn); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.OdometerKM != nil && *input.OdometerKM < 0 {
+		writeError(c, http.StatusBadRequest, "odometer cannot be negative")
+		return
+	}
+	id, err := newID()
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	tx, err := s.DB.BeginTx(c, nil)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer tx.Rollback()
+
+	var periodMonths, intervalKM sql.NullInt64
+	if err := tx.QueryRowContext(c, `SELECT period_months,interval_km FROM maintenance_categories
+		WHERE id=? AND is_deleted=0`, input.CategoryID).Scan(&periodMonths, &intervalKM); err != nil {
+		handleDBError(c, err)
+		return
+	}
+	var targetDate any
+	var targetDateString string
+	if input.TargetDate != nil && strings.TrimSpace(*input.TargetDate) != "" {
+		targetDateString = strings.TrimSpace(*input.TargetDate)
+		targetDate = targetDateString
+	} else if periodMonths.Valid {
+		value, err := addCalendarMonths(input.PerformedOn, int(periodMonths.Int64))
+		if err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		targetDateString = *value
+		targetDate = targetDateString
+	}
+	if targetDateString != "" {
+		if err := validateDate(targetDateString); err != nil {
+			writeError(c, http.StatusBadRequest, "target date: "+err.Error())
+			return
+		}
+	}
+	targetOdometer := input.TargetOdometerKM
+	if targetOdometer == nil && intervalKM.Valid && input.OdometerKM != nil {
+		value := *input.OdometerKM + intervalKM.Int64
+		targetOdometer = &value
+	}
+	for _, line := range input.SpareParts {
+		if strings.TrimSpace(line.Name) == "" || line.Quantity <= 0 || line.UnitPriceIDR < 0 {
+			writeError(c, http.StatusBadRequest, "each spare part needs a name, positive quantity, and non-negative unit price")
+			return
+		}
+	}
+	for _, line := range input.ServiceFees {
+		if strings.TrimSpace(line.Name) == "" || line.PriceIDR < 0 {
+			writeError(c, http.StatusBadRequest, "each service fee needs a name and non-negative price")
+			return
+		}
+	}
+	now := database.Timestamp()
+	if _, err := tx.ExecContext(c, `INSERT INTO maintenance_records(id,vehicle_id,category_id,maintenance_name,
+		performed_on,odometer_km,target_date,target_odometer_km,notes,updated_at,last_modified_by)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, id, input.VehicleID, input.CategoryID, input.Name, input.PerformedOn,
+		input.OdometerKM, targetDate, targetOdometer, strings.TrimSpace(input.Notes), now, clientID(c)); err != nil {
+		handleDBError(c, err)
+		return
+	}
+	for _, line := range input.SpareParts {
+		lineID, err := newID()
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		if _, err := tx.ExecContext(c, `INSERT INTO maintenance_spare_parts(id,maintenance_id,name,quantity,
+			unit_price_idr,updated_at,last_modified_by) VALUES(?,?,?,?,?,?,?)`,
+			lineID, id, strings.TrimSpace(line.Name), line.Quantity, line.UnitPriceIDR, now, clientID(c)); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	for _, line := range input.ServiceFees {
+		lineID, err := newID()
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		if _, err := tx.ExecContext(c, `INSERT INTO maintenance_service_fees(id,maintenance_id,name,price_idr,
+			updated_at,last_modified_by) VALUES(?,?,?,?,?,?)`,
+			lineID, id, strings.TrimSpace(line.Name), line.PriceIDR, now, clientID(c)); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"id": id, "targetDate": targetDate, "targetOdometerKm": targetOdometer})
+}
+
+func (s *Server) uploadMaintenanceImage(c *gin.Context) {
+	var exists int
+	if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) FROM maintenance_records WHERE id=? AND is_deleted=0`, c.Param("id")).Scan(&exists); err != nil {
+		serverError(c, err)
+		return
+	}
+	if exists == 0 {
+		writeError(c, http.StatusNotFound, "maintenance record not found")
+		return
+	}
+	file, header, err := c.Request.FormFile("image")
+	if err != nil {
+		writeError(c, http.StatusBadRequest, "image file is required")
+		return
+	}
+	defer file.Close()
+	path, mimeType, size, hash, err := saveImage(s.Config.MediaDir, file, header)
+	if err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	id, err := newID()
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	_, err = s.DB.ExecContext(c, `INSERT INTO maintenance_images(id,maintenance_id,file_path,original_name,mime_type,
+		byte_size,sha256,updated_at,last_modified_by) VALUES(?,?,?,?,?,?,?,?,?)`,
+		id, c.Param("id"), "/api/v1/uploads/"+filepath.Base(path), filepath.Base(header.Filename),
+		mimeType, size, hash, database.Timestamp(), clientID(c))
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"id": id, "filePath": "/api/v1/uploads/" + filepath.Base(path)})
+}
+
+func (s *Server) listMaintenanceImages(c *gin.Context) {
+	rows, err := s.DB.QueryContext(c, `SELECT id,file_path,original_name,mime_type,byte_size,sha256
+		FROM maintenance_images WHERE maintenance_id=? AND is_deleted=0 ORDER BY updated_at`,
+		c.Param("id"))
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer rows.Close()
+	results := make([]gin.H, 0)
+	for rows.Next() {
+		var id, path, name, mimeType, hash string
+		var size int64
+		if err := rows.Scan(&id, &path, &name, &mimeType, &size, &hash); err != nil {
+			serverError(c, err)
+			return
+		}
+		results = append(results, gin.H{"id": id, "filePath": path, "originalName": name, "mimeType": mimeType, "byteSize": size, "sha256": hash})
+	}
+	if err := rows.Err(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, results)
+}
+
+func nullInt(value sql.NullInt64) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.Int64
+}
+
+func nullString(value sql.NullString) any {
+	if !value.Valid {
+		return nil
+	}
+	return value.String
+}
+
+func addCalendarMonths(date string, months int) (*string, error) {
+	parsed, err := time.Parse("2006-01-02", date)
+	if err != nil {
+		return nil, fmt.Errorf("invalid performed date")
+	}
+	target := time.Date(parsed.Year(), parsed.Month()+time.Month(months), 1, 0, 0, 0, 0, time.UTC)
+	lastDay := time.Date(target.Year(), target.Month()+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	day := parsed.Day()
+	if day > lastDay {
+		day = lastDay
+	}
+	value := time.Date(target.Year(), target.Month(), day, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	return &value, nil
+}
