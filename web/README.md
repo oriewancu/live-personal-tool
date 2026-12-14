@@ -52,8 +52,28 @@ the current working directory; run the API from `web/api` when using defaults.
 
 ## Google Drive
 
-To enable Drive sync, configure an OAuth client with the Google Drive API and
-provide:
+### Google Cloud setup
+
+1. In the [Google Cloud Console](https://console.cloud.google.com/), create or
+   select a project. You can use a project in your Google Workspace
+   organization; a Google Workspace subscription is not required just to create
+   a Cloud project.
+2. Open **APIs & Services → Library**, find **Google Drive API**, and enable it
+   for the project.
+3. Configure the OAuth consent screen in **Google Auth Platform**. Choose
+   **External** if users outside your Workspace organization (including
+   personal Gmail accounts) need access. Choose **Internal** only if all users
+   belong to your Workspace organization.
+4. While the app is in **Testing**, open **Audience → Test users** and add each
+   Google account that should be able to connect. For example, add
+   `you@example.com`. Only listed test users can authorize the app in Testing
+   mode.
+5. Under **Google Auth Platform → Clients**, create an OAuth client with
+   application type **Web application**. Add the callback URL below as an
+   authorized redirect URI, then use the generated client ID and secret in the
+   application configuration.
+
+The app requests the `drive.file` scope. To enable Drive sync, provide:
 
 ```sh
 export GOOGLE_CLIENT_ID="your-client-id"
@@ -68,8 +88,7 @@ http://127.0.0.1:8080/api/v1/sync/callback
 
 If the API address or externally visible URL differs, set
 `GOOGLE_REDIRECT_URL` to the registered callback URL. The app requests the
-`drive.file` scope. OAuth and Drive sync require valid Google credentials and
-have not been verified against a live Google account.
+`drive.file` scope. OAuth and Drive sync require valid Google credentials.
 
 ## BMI guidance
 

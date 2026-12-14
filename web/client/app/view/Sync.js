@@ -8,6 +8,19 @@ Ext.define('LivePersonalTool.view.Sync', {
 
   initComponent: function () {
     var me = this;
+    me.authPopup = null;
+    me.onGoogleDriveMessage = function (event) {
+      if (event.source !== me.authPopup || !event.data || event.data.type !== 'lpt-google-drive-connected') {
+        return;
+      }
+      me.authPopup = null;
+      me.refreshData();
+      Api.toast('Google Drive connected.');
+    };
+    window.addEventListener('message', me.onGoogleDriveMessage);
+    me.on('destroy', function () {
+      window.removeEventListener('message', me.onGoogleDriveMessage);
+    });
     me.conflictStore = Ext.create('Ext.data.Store', {
       fields: ['id', 'entityType', 'recordId', 'local', 'remote', 'remoteUpdatedAt', 'detectedAt'],
       proxy: { type: 'memory', data: [] }
@@ -75,7 +88,9 @@ Ext.define('LivePersonalTool.view.Sync', {
   },
 
   connect: function () {
+    var me = this;
     var popup = window.open('about:blank', 'lptGoogleDriveAuth');
+    me.authPopup = popup;
     Api.request({
       url: '/sync/connect',
       method: 'POST',
@@ -89,6 +104,7 @@ Ext.define('LivePersonalTool.view.Sync', {
       },
       failure: function (message) {
         if (popup) { popup.close(); }
+        me.authPopup = null;
         Ext.Msg.alert('Google Drive setup', Ext.String.htmlEncode(message));
       }
     });

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,23 @@ func perform(router http.Handler, method, path string, body any) *httptest.Respo
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, request)
 	return recorder
+}
+
+func TestCORSAllowsClientIDHeader(t *testing.T) {
+	router := testRouter(t)
+	request := httptest.NewRequest(http.MethodOptions, "/api/v1/sync/connect", nil)
+	request.Header.Set("Origin", "http://127.0.0.1:1841")
+	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
+	request.Header.Set("Access-Control-Request-Headers", "content-type, x-client-id")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("CORS preflight status = %d, want 204", recorder.Code)
+	}
+	if headers := strings.ToLower(recorder.Header().Get("Access-Control-Allow-Headers")); !strings.Contains(headers, "x-client-id") {
+		t.Fatalf("CORS allowed headers = %q, want X-Client-ID", headers)
+	}
 }
 
 func responseJSON(t *testing.T, recorder *httptest.ResponseRecorder) map[string]any {

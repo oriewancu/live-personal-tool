@@ -189,7 +189,19 @@ func (s *Server) googleDriveCallback(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"connected": true, "message": "Google Drive connected. You may close this window."})
+	c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Google Drive connected</title></head>
+<body>
+<p>Google Drive connected. You can return to the application.</p>
+<script>
+if (window.opener && !window.opener.closed) {
+  window.opener.postMessage({ type: "lpt-google-drive-connected" }, "*");
+  window.close();
+}
+</script>
+</body>
+</html>`))
 }
 
 func (s *Server) executeSync(c *gin.Context) {
