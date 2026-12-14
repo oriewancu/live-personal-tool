@@ -18,7 +18,8 @@ Ext.define('LivePersonalTool.view.Loan', {
       xtype: 'container',
       width: '100%',
       layout: 'vbox',
-      padding: '4 0 14',
+      margin: '10 0 0 0',
+      padding: '4 0 14 15',
       items: [
         { xtype: 'component', html: '<div class="lpt-page-title">Credit Loan Monitor</div><div class="lpt-subtitle">Simulate repayments and track installments.</div>' },
         {

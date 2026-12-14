@@ -10,7 +10,8 @@ Ext.define('LivePersonalTool.view.Dashboard', {
     var narrow = Ext.Element.getViewportWidth() <= 720;
     this.items = [{
       xtype: 'container',
-      padding: '4 0 14',
+      margin: '10 0 0 0',
+      padding: '4 0 14 15',
       items: [
         { xtype: 'component', html: '<div class="lpt-page-title">Your personal overview</div><div class="lpt-subtitle">A summary of health, vehicle costs and loan balances.</div>' }
       ]
@@ -19,7 +20,7 @@ Ext.define('LivePersonalTool.view.Dashboard', {
       layout: { type: narrow ? 'vbox' : 'hbox', align: 'stretch' },
       defaults: {
         xtype: 'panel', cls: 'lpt-card lpt-stat', flex: narrow ? 0 : 1,
-        height: 105, margin: '0 10 12 0', bodyPadding: 14
+        height: 125, margin: '0 10 12 0', bodyPadding: 14
       },
       items: [
         { itemId: 'weightCard', html: this.statHTML('Current weight', '—', 'Fit Track') },

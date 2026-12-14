@@ -10,7 +10,8 @@ Ext.define('LivePersonalTool.view.Profile', {
     var me = this;
     me.items = [{
       xtype: 'container',
-      padding: '4 0 14',
+      margin: '10 0 0 0',
+      padding: '4 0 14 15',
       items: [{ xtype: 'component', html: '<div class="lpt-page-title">Profile Settings</div><div class="lpt-subtitle">Your personal details are stored locally and included in data sync.</div>' }]
     }, {
       xtype: 'form',

@@ -18,7 +18,8 @@ Ext.define('LivePersonalTool.view.Vehicle', {
       xtype: 'container',
       width: '100%',
       layout: 'vbox',
-      padding: '4 0 14',
+      margin: '10 0 0 0',
+      padding: '4 0 14 15',
       items: [
         { xtype: 'component', html: '<div class="lpt-page-title">Vehicle Maintenance</div><div class="lpt-subtitle">Track service schedules, documentation and costs.</div>' },
         {
