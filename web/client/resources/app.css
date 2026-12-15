@@ -17,6 +17,7 @@ html, body { height: 100%; margin: 0; background: #f3f6f8; }
 .lpt-warning { color: #c24d42; background: #fff1ef; border-color: #f2c9c4; }
 .lpt-good { color: #298477; }
 .lpt-section { margin: 12px 0 8px; font-weight: 600; color: #344b5e; }
+.lpt-maintenance-total { font-size: 16px; font-weight: 600; color: #20394e; text-align: right; }
 .lpt-form-actions { padding: 10px 0; }
 .lpt-muted { color: #778897; }
 .lpt-toolbar { padding: 10px; }

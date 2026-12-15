@@ -8,8 +8,8 @@ Ext.define('LivePersonalTool.view.Vehicle', {
 
   initComponent: function () {
     var me = this;
-    me.vehicleStore = Api.store('/vehicles', ['id', 'name', 'licensePlate', 'vehicleType', 'location']);
-    me.categoryStore = Api.store('/maintenance-categories', ['id', 'name', 'periodMonths', 'intervalKm']);
+    me.vehicleStore = me.createMasterStore('/vehicles', ['id', 'name', 'licensePlate', 'vehicleType', 'location'], 100);
+    me.categoryStore = me.createMasterStore('/maintenance-categories', ['id', 'name', 'periodMonths', 'intervalKm'], 100);
     me.recordStore = Api.store('/maintenance?limit=10', [
       'id', 'performedOn', 'vehicleId', 'vehicleName', 'licensePlate', 'categoryId',
       'categoryName', 'name', 'odometerKm', 'targetDate', 'targetOdometerKm', 'totalCostIDR', 'notes'
@@ -141,10 +141,10 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     });
   },
 
-  createMasterStore: function (url, fields) {
+  createMasterStore: function (url, fields, pageSize) {
     return Ext.create('Ext.data.Store', {
       fields: fields,
-      pageSize: 10,
+      pageSize: pageSize || 10,
       autoLoad: true,
       proxy: {
         type: 'ajax',
@@ -333,95 +333,254 @@ Ext.define('LivePersonalTool.view.Vehicle', {
 
   addMaintenance: function () {
     var me = this;
+    var form;
+    var window;
     var partsStore = Ext.create('Ext.data.Store', { fields: ['name', 'quantity', 'unitPriceIdr'], data: [] });
     var feesStore = Ext.create('Ext.data.Store', { fields: ['name', 'priceIdr'], data: [] });
-    var form = Ext.create('Ext.form.Panel', {
+    var documentsStore = Ext.create('Ext.data.Store', { fields: ['name', 'size', 'file'], data: [] });
+    var formatAmount = function (amount) { return Api.idr(Math.round(amount || 0)); };
+    var updateCostSummary = function () {
+      if (!form || !form.rendered) { return; }
+      var partsTotal = partsStore.getRange().reduce(function (total, record) {
+        return total + Math.round((Number(record.get('quantity')) || 0) * (Number(record.get('unitPriceIdr')) || 0));
+      }, 0);
+      var feesTotal = feesStore.getRange().reduce(function (total, record) {
+        return total + (Number(record.get('priceIdr')) || 0);
+      }, 0);
+      form.down('#partsTotal').setText('Sparepart total: ' + formatAmount(partsTotal));
+      form.down('#feesTotal').setText('Service fees total: ' + formatAmount(feesTotal));
+      form.down('#maintenanceTotal').setHtml('<div>Total: ' + formatAmount(partsTotal + feesTotal) + '</div>');
+    };
+    partsStore.on({ datachanged: updateCostSummary, update: updateCostSummary });
+    feesStore.on({ datachanged: updateCostSummary, update: updateCostSummary });
+    form = Ext.create('Ext.form.Panel', {
       bodyPadding: 14,
-      scrollable: true,
-      defaults: { anchor: '100%', labelWidth: 145 },
-      items: [
-        { xtype: 'combobox', name: 'vehicleId', fieldLabel: 'Vehicle', store: me.vehicleStore, displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false },
-        {
-          xtype: 'combobox', name: 'categoryId', fieldLabel: 'Category', store: me.categoryStore,
-          displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false,
-          listeners: {
-            change: function () { form.autoTargetDate = false; form.autoTargetOdo = false; me.updateTargets(form); }
-          }
-        },
-        { xtype: 'textfield', name: 'name', fieldLabel: 'Maintenance name', allowBlank: false },
-        { xtype: 'datefield', name: 'performedOn', fieldLabel: 'Maintenance date', format: 'Y-m-d', submitFormat: 'Y-m-d', value: new Date(), allowBlank: false, listeners: { change: function () { me.updateTargets(form); } } },
-        { xtype: 'numberfield', name: 'odometerKm', fieldLabel: 'Odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function () { me.updateTargets(form); } } },
-        { xtype: 'datefield', name: 'targetDate', fieldLabel: 'Target date', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function (field) { if (!field.autoChanging) { form.autoTargetDate = true; } } } },
-        { xtype: 'numberfield', name: 'targetOdometerKm', fieldLabel: 'Target odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function (field) { if (!field.autoChanging) { form.autoTargetOdo = true; } } } },
-        {
-          xtype: 'grid', title: 'Spare parts', store: partsStore, height: 155, margin: '8 0',
-          plugins: { ptype: 'rowediting', clicksToEdit: 1 },
-          tbar: [{ text: 'Add part', handler: function () { partsStore.add({ name: '', quantity: 1, unitPriceIdr: 0 }); } }],
-          columns: [
-            { text: 'Name', dataIndex: 'name', flex: 1, editor: { xtype: 'textfield', allowBlank: false } },
-            { text: 'Quantity', dataIndex: 'quantity', width: 100, editor: { xtype: 'numberfield', minValue: 0.01 } },
-            { text: 'Unit price (IDR)', dataIndex: 'unitPriceIdr', width: 150, editor: { xtype: 'numberfield', minValue: 0 } },
-            { xtype: 'actioncolumn', width: 36, items: [{ iconCls: 'x-fa fa-times', handler: function (grid, row) { partsStore.removeAt(row); } }] }
+      layout: 'fit',
+      items: [{
+        xtype: 'container',
+        itemId: 'wizardCards',
+        layout: 'card',
+        activeItem: 0,
+        items: [{
+          xtype: 'panel',
+          title: 'Vehicle and maintenance details',
+          border: false,
+          bodyPadding: 10,
+          scrollable: true,
+          layout: 'anchor',
+          defaults: { anchor: '100%', labelWidth: 145 },
+          items: [
+            { xtype: 'combobox', name: 'vehicleId', fieldLabel: 'Vehicle', store: me.vehicleStore, displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false },
+            {
+              xtype: 'combobox', name: 'categoryId', fieldLabel: 'Category', store: me.categoryStore,
+              displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false,
+              listeners: {
+                change: function () { form.autoTargetDate = false; form.autoTargetOdo = false; me.updateTargets(form); }
+              }
+            },
+            { xtype: 'textfield', name: 'name', fieldLabel: 'Maintenance name', allowBlank: false },
+            { xtype: 'datefield', name: 'performedOn', fieldLabel: 'Maintenance date', format: 'Y-m-d', submitFormat: 'Y-m-d', value: new Date(), allowBlank: false, listeners: { change: function () { me.updateTargets(form); } } },
+            { xtype: 'numberfield', name: 'odometerKm', fieldLabel: 'Odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function () { me.updateTargets(form); } } },
+            { xtype: 'datefield', name: 'targetDate', fieldLabel: 'Target date', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function (field) { if (!field.autoChanging) { form.autoTargetDate = true; } } } },
+            { xtype: 'numberfield', name: 'targetOdometerKm', fieldLabel: 'Target odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function (field) { if (!field.autoChanging) { form.autoTargetOdo = true; } } } }
           ]
-        },
-        {
-          xtype: 'grid', title: 'Service fees', store: feesStore, height: 145, margin: '8 0',
-          plugins: { ptype: 'rowediting', clicksToEdit: 1 },
-          tbar: [{ text: 'Add fee', handler: function () { feesStore.add({ name: '', priceIdr: 0 }); } }],
-          columns: [
-            { text: 'Name', dataIndex: 'name', flex: 1, editor: { xtype: 'textfield', allowBlank: false } },
-            { text: 'Price (IDR)', dataIndex: 'priceIdr', width: 150, editor: { xtype: 'numberfield', minValue: 0 } },
-            { xtype: 'actioncolumn', width: 36, items: [{ iconCls: 'x-fa fa-times', handler: function (grid, row) { feesStore.removeAt(row); } }] }
+        }, {
+          xtype: 'panel',
+          title: 'Spareparts and service fees',
+          border: false,
+          bodyPadding: 10,
+          scrollable: true,
+          layout: { type: 'vbox', align: 'stretch' },
+          items: [{
+            xtype: 'grid', title: 'Spareparts', store: partsStore, flex: 1, margin: '0 0 8',
+            plugins: { ptype: 'rowediting', clicksToEdit: 1 },
+            tbar: [{ text: 'Add sparepart', handler: function () { partsStore.add({ name: '', quantity: 1, unitPriceIdr: 0 }); } }],
+            columns: [
+              { text: 'Name', dataIndex: 'name', flex: 1, editor: { xtype: 'textfield', allowBlank: false } },
+              { text: 'Quantity', dataIndex: 'quantity', width: 100, editor: { xtype: 'numberfield', minValue: 0.01 } },
+              { text: 'Unit price (IDR)', dataIndex: 'unitPriceIdr', width: 150, editor: { xtype: 'numberfield', minValue: 0 }, renderer: Api.idr },
+              { text: 'Subtotal', width: 145, renderer: function (value, meta, record) { return formatAmount(Number(record.get('quantity')) * Number(record.get('unitPriceIdr'))); } },
+              { xtype: 'actioncolumn', width: 36, items: [{ iconCls: 'x-fa fa-times', handler: function (grid, row) { partsStore.removeAt(row); } }] }
+            ],
+            bbar: [{ xtype: 'tbfill' }, { xtype: 'tbtext', itemId: 'partsTotal', text: 'Sparepart total: Rp 0' }]
+          }, {
+            xtype: 'grid', title: 'Service fees', store: feesStore, flex: 1, margin: '0 0 8',
+            plugins: { ptype: 'rowediting', clicksToEdit: 1 },
+            tbar: [{ text: 'Add service fee', handler: function () { feesStore.add({ name: '', priceIdr: 0 }); } }],
+            columns: [
+              { text: 'Name', dataIndex: 'name', flex: 1, editor: { xtype: 'textfield', allowBlank: false } },
+              { text: 'Price (IDR)', dataIndex: 'priceIdr', width: 150, editor: { xtype: 'numberfield', minValue: 0 }, renderer: Api.idr },
+              { xtype: 'actioncolumn', width: 36, items: [{ iconCls: 'x-fa fa-times', handler: function (grid, row) { feesStore.removeAt(row); } }] }
+            ],
+            bbar: [{ xtype: 'tbfill' }, { xtype: 'tbtext', itemId: 'feesTotal', text: 'Service fees total: Rp 0' }]
+          }, {
+            xtype: 'component',
+            itemId: 'maintenanceTotal',
+            cls: 'lpt-maintenance-total',
+            html: '<div class="lpt-maintenance-total">Total: Rp 0</div>',
+            margin: '6 8'
+          }]
+        }, {
+          xtype: 'panel',
+          title: 'Notes and documentation',
+          border: false,
+          bodyPadding: 10,
+          scrollable: true,
+          layout: 'anchor',
+          defaults: { anchor: '100%', labelWidth: 145 },
+          items: [
+            { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes', height: 100 },
+            {
+              xtype: 'filefield',
+              itemId: 'documentPicker',
+              fieldLabel: 'Documentation images',
+              buttonText: 'Choose files',
+              accept: 'image/*',
+              multiple: true,
+              listeners: {
+                change: function (field) {
+                  var input = field.fileInputEl && field.fileInputEl.dom;
+                  var files = input && input.files ? Array.prototype.slice.call(input.files) : [];
+                  files.forEach(function (file) { documentsStore.add({ name: file.name, size: file.size, file: file }); });
+                  field.reset();
+                }
+              }
+            },
+            {
+              xtype: 'grid',
+              title: 'Documentation files',
+              store: documentsStore,
+              height: 300,
+              columns: [
+                { text: 'File name', dataIndex: 'name', flex: 1 },
+                { text: 'Size', dataIndex: 'size', width: 110, renderer: Ext.util.Format.fileSize },
+                { xtype: 'actioncolumn', width: 45, items: [{ iconCls: 'x-fa fa-times', tooltip: 'Remove file', handler: function (grid, row) { documentsStore.removeAt(row); } }] }
+              ]
+            }
           ]
-        },
-        { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes' },
-        { xtype: 'filefield', name: 'documents', fieldLabel: 'Documentation images', buttonText: 'Choose', multiple: true }
-      ],
-      buttons: [{
-        text: 'Save maintenance', cls: 'lpt-primary-button',
-        handler: function (button) {
-          if (!form.getForm().isValid()) { return; }
-          var data = form.getForm().getValues();
-          ['odometerKm', 'targetOdometerKm'].forEach(function (key) {
-            if (data[key] === '') { delete data[key]; } else { data[key] = Number(data[key]); }
-          });
-          data.spareParts = partsStore.getRange().map(function (record) {
-            return { name: record.get('name'), quantity: Number(record.get('quantity')), unitPriceIdr: Number(record.get('unitPriceIdr')) };
-          });
-          data.serviceFees = feesStore.getRange().map(function (record) {
-            return { name: record.get('name'), priceIdr: Number(record.get('priceIdr')) };
-          });
-          Api.request({
-            url: '/maintenance', method: 'POST', data: data,
-            success: function (response) {
-              var input = form.down('filefield').fileInputEl.dom;
-              var files = input.files ? Array.prototype.slice.call(input.files) : [];
-              var uploads = files.reduce(function (promise, file) {
-                return promise.then(function () {
-                  var body = new FormData();
-                  body.append('image', file);
-                  return fetch('/api/v1/maintenance/' + encodeURIComponent(response.id) + '/images', {
-                    method: 'POST', headers: { 'X-Client-ID': Api.getClientID() }, body: body
-                  }).then(function (upload) {
-                    if (!upload.ok) { throw new Error('An image upload failed.'); }
-                  });
+        }]
+      }],
+      dockedItems: [{
+        xtype: 'toolbar',
+        dock: 'bottom',
+        items: [
+          { xtype: 'tbtext', itemId: 'wizardStepLabel', text: 'Step 1 of 3: Vehicle details' },
+          { xtype: 'tbfill' },
+          {
+            text: 'Back',
+            itemId: 'wizardBack',
+            disabled: true,
+            handler: function () { me.setMaintenanceStep(form, form.maintenanceStep - 1); }
+          },
+          {
+            text: 'Next',
+            itemId: 'wizardNext',
+            cls: 'lpt-primary-button',
+            handler: function () {
+              var current = form.down('#wizardCards').getLayout().getActiveItem();
+              var valid = true;
+              current.query('grid').forEach(function (grid) {
+                var editor = grid.findPlugin('rowediting');
+                if (editor && editor.editing) {
+                  editor.completeEdit();
+                  if (editor.editing) { valid = false; }
+                }
+                grid.getStore().each(function (record) {
+                  var name = Ext.String.trim(record.get('name') || '');
+                  var quantity = record.get('quantity');
+                  var unitPrice = record.get('unitPriceIdr');
+                  var feePrice = record.get('priceIdr');
+                  if (!name || (quantity !== undefined && !(Number(quantity) > 0)) ||
+                    (unitPrice !== undefined && !(Number(unitPrice) >= 0)) ||
+                    (feePrice !== undefined && !(Number(feePrice) >= 0))) {
+                    valid = false;
+                  }
                 });
-              }, Promise.resolve());
-              uploads.then(function () {
-                button.up('window').close();
-                me.refreshData();
-                Api.toast('Maintenance record saved.');
-              }).catch(function (error) {
-                Ext.Msg.alert('Image upload failed', Ext.String.htmlEncode(error.message));
+              });
+              current.query('field').forEach(function (field) { if (!field.isValid()) { valid = false; } });
+              if (!valid) {
+                if (current.query('grid').length) {
+                  Ext.Msg.alert('Incomplete items', 'Enter a name and valid amounts for every sparepart and service fee.');
+                }
+                return;
+              }
+              me.setMaintenanceStep(form, form.maintenanceStep + 1);
+            }
+          },
+          {
+            text: 'Save maintenance',
+            itemId: 'wizardSave',
+            cls: 'lpt-primary-button',
+            hidden: true,
+            handler: function (button) {
+              if (!form.getForm().isValid()) { return; }
+              button.setDisabled(true);
+              form.down('#wizardBack').setDisabled(true);
+              var data = form.getForm().getValues();
+              ['odometerKm', 'targetOdometerKm'].forEach(function (key) {
+                if (data[key] === '') { delete data[key]; } else { data[key] = Number(data[key]); }
+              });
+              data.spareParts = partsStore.getRange().map(function (record) {
+                return { name: record.get('name'), quantity: Number(record.get('quantity')), unitPriceIdr: Number(record.get('unitPriceIdr')) };
+              });
+              data.serviceFees = feesStore.getRange().map(function (record) {
+                return { name: record.get('name'), priceIdr: Number(record.get('priceIdr')) };
+              });
+              Api.request({
+                url: '/maintenance', method: 'POST', data: data,
+                success: function (response) {
+                  var files = documentsStore.getRange().map(function (record) { return record.get('file'); });
+                  var uploads = files.reduce(function (promise, file) {
+                    return promise.then(function () {
+                      var body = new FormData();
+                      body.append('image', file);
+                      return fetch('/api/v1/maintenance/' + encodeURIComponent(response.id) + '/images', {
+                        method: 'POST', headers: { 'X-Client-ID': Api.getClientID() }, body: body
+                      }).then(function (upload) {
+                        if (!upload.ok) { throw new Error('An image upload failed.'); }
+                      });
+                    });
+                  }, Promise.resolve());
+                  uploads.then(function () {
+                    window.close();
+                    me.refreshData();
+                    Api.toast('Maintenance record saved.');
+                  }).catch(function (error) {
+                    window.close();
+                    me.refreshData();
+                    Ext.Msg.alert('Image upload failed', 'Maintenance record was saved, but a documentation image could not be uploaded: ' +
+                      Ext.String.htmlEncode(error.message));
+                  });
+                },
+                failure: function (message) {
+                  button.setDisabled(false);
+                  form.down('#wizardBack').setDisabled(form.maintenanceStep === 0);
+                  Ext.Msg.alert('Save failed', Ext.String.htmlEncode(message));
+                }
               });
             }
-          });
-        }
-      }, { text: 'Cancel', handler: function (button) { button.up('window').close(); } }]
+          },
+          { text: 'Cancel', handler: function () { window.close(); } }
+        ]
+      }]
     });
     form.autoTargetDate = false;
     form.autoTargetOdo = false;
-    Ext.create('Ext.window.Window', { title: 'Add maintenance record', modal: true, width: 800, height: 760, layout: 'fit', items: [form] }).show();
+    form.maintenanceStep = 0;
+    window = Ext.create('Ext.window.Window', { title: 'Add maintenance record', modal: true, width: 800, height: 760, layout: 'fit', items: [form] });
+    window.show();
+    updateCostSummary();
+  },
+
+  setMaintenanceStep: function (form, step) {
+    var labels = ['Vehicle details', 'Spareparts and service fees', 'Notes and documentation'];
+    if (step < 0 || step >= labels.length) { return; }
+    form.maintenanceStep = step;
+    form.down('#wizardCards').getLayout().setActiveItem(step);
+    form.down('#wizardStepLabel').setText('Step ' + (step + 1) + ' of 3: ' + labels[step]);
+    form.down('#wizardBack').setDisabled(step === 0);
+    form.down('#wizardNext').setHidden(step === labels.length - 1);
+    form.down('#wizardSave').setHidden(step !== labels.length - 1);
   },
 
   updateTargets: function (form) {
