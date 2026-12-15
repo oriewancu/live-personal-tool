@@ -344,7 +344,8 @@ func (s *Server) listCreditLoans(c *gin.Context) {
 		}
 	}
 	query := `
-		SELECT l.id,l.program_name,l.source_id,src.name,l.principal_idr
+		SELECT l.id,l.program_name,l.source_id,src.name,l.marketer,l.principal_idr,
+			l.interest_type,l.annual_rate_percent
 		FROM credit_loans l
 		JOIN loan_sources src ON src.id=l.source_id` + where + `
 		ORDER BY l.started_on DESC,l.updated_at DESC`
@@ -359,13 +360,15 @@ func (s *Server) listCreditLoans(c *gin.Context) {
 		return
 	}
 	type creditLoan struct {
-		id, name, sourceID, sourceName string
-		principal                      int64
+		id, name, sourceID, sourceName, marketer, interestType string
+		principal                                              int64
+		annualRatePercent                                      float64
 	}
 	loans := make([]creditLoan, 0)
 	for rows.Next() {
 		var loan creditLoan
-		if err := rows.Scan(&loan.id, &loan.name, &loan.sourceID, &loan.sourceName, &loan.principal); err != nil {
+		if err := rows.Scan(&loan.id, &loan.name, &loan.sourceID, &loan.sourceName, &loan.marketer,
+			&loan.principal, &loan.interestType, &loan.annualRatePercent); err != nil {
 			rows.Close()
 			serverError(c, err)
 			return
@@ -414,7 +417,9 @@ func (s *Server) listCreditLoans(c *gin.Context) {
 		}
 		results = append(results, gin.H{
 			"id": loan.id, "name": loan.name, "sourceId": loan.sourceID, "sourceName": loan.sourceName,
-			"principalIDR": loan.principal, "installmentAmountIDR": installmentAmount,
+			"marketer": loan.marketer, "interestType": loan.interestType,
+			"monthlyRatePercent": loan.annualRatePercent / 12,
+			"principalIDR":       loan.principal, "installmentAmountIDR": installmentAmount,
 			"installmentCount": len(installments), "done": doneCount,
 			"remainingAmountIDR": remainingAmount, "shortfallIDR": shortfall,
 			"availableBalanceIDR": paymentState.AvailableBalanceIDR,

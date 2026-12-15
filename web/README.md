@@ -12,6 +12,11 @@ initialized from `database/schema.sql` and `database/seed.sql` on first launch.
 The client loads ExtJS directly from the SDK, so Sencha Cmd is not required for
 local development.
 
+The ExtJS client uses the Indonesian locale: numbers display with `.` as the
+thousands separator and `,` as the decimal separator. Number fields submit
+canonical decimal values to the API, so this UI setting does not alter existing
+numeric data in SQLite or sync payloads.
+
 ## Run locally
 
 From the repository root:

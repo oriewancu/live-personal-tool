@@ -11,7 +11,7 @@ Ext.define('LivePersonalTool.view.Loan', {
     me.sourceStore = Api.store('/loan-sources?active=true', ['id', 'name', 'address', 'active']);
     me.loanSourceFilterStore = Api.store('/loan-sources', ['id', 'name', 'active']);
     me.loanStore = Ext.create('Ext.data.Store', {
-      fields: ['id', 'name', 'sourceName', 'principalIDR', 'installmentAmountIDR', 'installmentCount', 'done', 'remainingAmountIDR', 'shortfallIDR', 'availableBalanceIDR'],
+      fields: ['id', 'name', 'sourceName', 'marketer', 'interestType', 'monthlyRatePercent', 'principalIDR', 'installmentAmountIDR', 'installmentCount', 'done', 'remainingAmountIDR', 'shortfallIDR', 'availableBalanceIDR'],
       pageSize: 10,
       autoLoad: true,
       proxy: {
@@ -131,8 +131,21 @@ Ext.define('LivePersonalTool.view.Loan', {
           select: function (selection, record) { me.loadSchedule(record); }
         },
         columns: [
-          { text: 'Loan', dataIndex: 'name', flex: 1 },
+          { text: 'Loan', dataIndex: 'name', flex: 2 },
+          { text: 'Marketer', dataIndex: 'marketer', width: 140 },
           { text: 'Source', dataIndex: 'sourceName', flex: 1 },
+          {
+            text: 'Type',
+            dataIndex: 'interestType',
+            width: 90,
+            renderer: function (value) { return value === 'float' ? 'Float' : 'Flat'; }
+          },
+          {
+            text: 'Monthly rate',
+            dataIndex: 'monthlyRatePercent',
+            width: 115,
+            renderer: function (value) { return Ext.util.Format.number(value, '0.####') + ' %'; }
+          },
           { text: 'Principal', dataIndex: 'principalIDR', width: 140, renderer: Api.idr },
           { text: 'Installment', dataIndex: 'installmentAmountIDR', width: 140, renderer: Api.idr },
           { text: 'Done', dataIndex: 'done', width: 95, renderer: function (value, meta, record) { return value + ' / ' + record.get('installmentCount'); } },

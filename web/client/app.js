@@ -1,3 +1,5 @@
+Ext.form.field.Number.prototype.submitLocaleSeparator = false;
+
 Ext.application({
   name: 'LivePersonalTool',
   requires: [

@@ -474,8 +474,8 @@ func TestCreditLoanListPaginationAndFilters(t *testing.T) {
 	createLoan := func(sourceID, name string) {
 		t.Helper()
 		response := perform(router, http.MethodPost, "/api/v1/credit-loans", map[string]any{
-			"sourceId": sourceID, "programName": name, "principalIdr": 3000,
-			"termMonths": 3, "interestType": "flat", "monthlyRatePercent": 0,
+			"sourceId": sourceID, "programName": name, "marketer": "Agent " + name, "principalIdr": 3000,
+			"termMonths": 3, "interestType": "flat", "monthlyRatePercent": 0.88,
 			"startedOn": time.Now().UTC().Format("2006-01-02"),
 		})
 		if response.Code != http.StatusCreated {
@@ -508,6 +508,11 @@ func TestCreditLoanListPaginationAndFilters(t *testing.T) {
 	searchPage := getPage("start=0&limit=10&search=Alpha")
 	if searchPage.Total != 1 || len(searchPage.Data) != 1 || searchPage.Data[0]["name"] != "Alpha program" {
 		t.Fatalf("search result = %+v, want only Alpha program", searchPage)
+	}
+	if searchPage.Data[0]["marketer"] != "Agent Alpha program" ||
+		searchPage.Data[0]["interestType"] != "flat" ||
+		searchPage.Data[0]["monthlyRatePercent"] != 0.88 {
+		t.Fatalf("loan detail fields = %+v, want marketer, flat type, and 0.88 monthly rate", searchPage.Data[0])
 	}
 	firstPage := getPage("start=0&limit=1&sourceId=" + sourceID)
 	secondPage := getPage("start=1&limit=1&sourceId=" + sourceID)
