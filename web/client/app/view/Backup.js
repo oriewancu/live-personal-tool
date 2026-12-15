@@ -23,28 +23,37 @@ Ext.define('LivePersonalTool.view.Backup', {
         { xtype: 'button', text: 'Download backup archive', cls: 'lpt-primary-button', margin: '0 0 24', handler: function () { window.location.assign('/api/v1/backup'); } },
         { xtype: 'component', html: '<h3>Restore from a backup</h3><p class="lpt-muted">Restoring replaces all current data and images. Download a backup first if you may need the current state.</p>' },
         {
-          xtype: 'form',
+          xtype: 'container',
           itemId: 'restoreForm',
-          items: [{
-            xtype: 'filefield',
-            name: 'backup',
-            fieldLabel: 'Backup ZIP',
-            labelWidth: 90,
-            buttonText: 'Choose file',
-            accept: '.zip,application/zip',
-            allowBlank: false
-          }],
-          buttons: [{
-            text: 'Restore backup',
-            ui: 'danger',
-            handler: function () {
-              var file = me.down('[name=backup]').fileInputEl.dom.files[0];
-              if (!file) { Ext.Msg.alert('Select a file', 'Choose a backup ZIP file first.'); return; }
-              Ext.Msg.confirm('Replace local data?', 'This replaces the current database and uploaded images. Continue?', function (answer) {
-                if (answer === 'yes') { me.restoreFile(file); }
-              });
+          layout: { type: 'hbox', align: 'middle' },
+          margin: '4 0 0',
+          items: [
+            {
+              xtype: 'filefield',
+              name: 'backup',
+              fieldLabel: 'Backup ZIP',
+              labelWidth: 90,
+              buttonText: 'Choose file',
+              accept: '.zip,application/zip',
+              allowBlank: false,
+              flex: 1
+            },
+            {
+              xtype: 'button',
+              text: 'Restore backup',
+              cls: 'lpt-primary-button',
+              margin: '0 0 0 10',
+              handler: function () {
+                var fileField = me.down('[name=backup]');
+                var file = fileField.fileInputEl && fileField.fileInputEl.dom.files &&
+                  fileField.fileInputEl.dom.files[0];
+                if (!file) { Ext.Msg.alert('Select a file', 'Choose a backup ZIP file first.'); return; }
+                Ext.Msg.confirm('Replace local data?', 'This replaces the current database and uploaded images. Continue?', function (answer) {
+                  if (answer === 'yes') { me.restoreFile(file); }
+                });
+              }
             }
-          }]
+          ]
         }
       ]
     }];
