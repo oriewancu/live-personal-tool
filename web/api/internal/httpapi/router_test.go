@@ -198,6 +198,94 @@ func TestCreditLoanSimulationUsesMonthlyRate(t *testing.T) {
 	}
 }
 
+func TestVehicleAndCategoryMasterCRUDAndPagination(t *testing.T) {
+	router := testRouter(t)
+	createVehicle := func(name, plate string) string {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/vehicles", map[string]any{
+			"name": name, "licensePlate": plate, "vehicleType": "car",
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create vehicle status = %d, body = %s", response.Code, response.Body.String())
+		}
+		return responseJSON(t, response)["id"].(string)
+	}
+	createCategory := func(name string) string {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/maintenance-categories", map[string]any{"name": name})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create category status = %d, body = %s", response.Code, response.Body.String())
+		}
+		return responseJSON(t, response)["id"].(string)
+	}
+
+	vehicleID := createVehicle("Daily car", "DAILY-1")
+	unusedVehicleID := createVehicle("Weekend car", "WEEKEND-1")
+	categoryID := createCategory("LPT unique service")
+	unusedCategoryID := createCategory("Tire change")
+
+	for _, path := range []string{
+		"/api/v1/vehicles?name=DAILY&start=0&limit=1",
+		"/api/v1/maintenance-categories?name=LPT%20UNIQUE&start=0&limit=1",
+	} {
+		response := perform(router, http.MethodGet, path, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("paginated master list %s status = %d, body = %s", path, response.Code, response.Body.String())
+		}
+		var result struct {
+			Data  []map[string]any `json:"data"`
+			Total int              `json:"total"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Data) != 1 || result.Total != 1 {
+			t.Fatalf("paginated master list %s = %+v, want one matching row", path, result)
+		}
+	}
+
+	for _, path := range []string{"/api/v1/vehicles", "/api/v1/maintenance-categories"} {
+		response := perform(router, http.MethodGet, path, nil)
+		var result []map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &result); response.Code != http.StatusOK || err != nil {
+			t.Fatalf("unpaginated master list %s status = %d, body = %s, error = %v", path, response.Code, response.Body.String(), err)
+		}
+	}
+
+	updatedVehicle := perform(router, http.MethodPut, "/api/v1/vehicles/"+vehicleID, map[string]any{
+		"name": "Updated daily car", "licensePlate": "DAILY-2", "vehicleType": "motorcycle", "location": "Garage",
+	})
+	if updatedVehicle.Code != http.StatusNoContent {
+		t.Fatalf("update vehicle status = %d, body = %s", updatedVehicle.Code, updatedVehicle.Body.String())
+	}
+	updatedCategory := perform(router, http.MethodPut, "/api/v1/maintenance-categories/"+categoryID, map[string]any{
+		"name": "Updated unique service", "periodMonths": 6, "intervalKm": nil,
+	})
+	if updatedCategory.Code != http.StatusNoContent {
+		t.Fatalf("update category status = %d, body = %s", updatedCategory.Code, updatedCategory.Body.String())
+	}
+
+	maintenance := perform(router, http.MethodPost, "/api/v1/maintenance", map[string]any{
+		"vehicleId": vehicleID, "categoryId": categoryID, "name": "Oil change",
+		"performedOn": time.Now().UTC().Format("2006-01-02"),
+	})
+	if maintenance.Code != http.StatusCreated {
+		t.Fatalf("create maintenance record status = %d, body = %s", maintenance.Code, maintenance.Body.String())
+	}
+	if response := perform(router, http.MethodDelete, "/api/v1/vehicles/"+vehicleID, nil); response.Code != http.StatusConflict {
+		t.Fatalf("delete referenced vehicle status = %d, body = %s; want conflict", response.Code, response.Body.String())
+	}
+	if response := perform(router, http.MethodDelete, "/api/v1/maintenance-categories/"+categoryID, nil); response.Code != http.StatusConflict {
+		t.Fatalf("delete referenced category status = %d, body = %s; want conflict", response.Code, response.Body.String())
+	}
+	if response := perform(router, http.MethodDelete, "/api/v1/vehicles/"+unusedVehicleID, nil); response.Code != http.StatusNoContent {
+		t.Fatalf("delete unused vehicle status = %d, body = %s", response.Code, response.Body.String())
+	}
+	if response := perform(router, http.MethodDelete, "/api/v1/maintenance-categories/"+unusedCategoryID, nil); response.Code != http.StatusNoContent {
+		t.Fatalf("delete unused category status = %d, body = %s", response.Code, response.Body.String())
+	}
+}
+
 func TestCreditLoanPaymentBalanceIsOptionalAndAppliedPerInstallment(t *testing.T) {
 	router := testRouter(t)
 	source := perform(router, http.MethodPost, "/api/v1/loan-sources", map[string]any{"name": "Test lender"})

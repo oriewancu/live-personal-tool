@@ -16,8 +16,12 @@ import (
 func (s *Server) registerVehicleRoutes(api *gin.RouterGroup) {
 	api.GET("/vehicles", s.listVehicles)
 	api.POST("/vehicles", s.createVehicle)
+	api.PUT("/vehicles/:id", s.updateVehicle)
+	api.DELETE("/vehicles/:id", s.deleteVehicle)
 	api.GET("/maintenance-categories", s.listMaintenanceCategories)
 	api.POST("/maintenance-categories", s.createMaintenanceCategory)
+	api.PUT("/maintenance-categories/:id", s.updateMaintenanceCategory)
+	api.DELETE("/maintenance-categories/:id", s.deleteMaintenanceCategory)
 	api.GET("/maintenance/dashboard", s.maintenanceDashboard)
 	api.GET("/maintenance", s.listMaintenance)
 	api.POST("/maintenance", s.createMaintenance)
@@ -26,8 +30,31 @@ func (s *Server) registerVehicleRoutes(api *gin.RouterGroup) {
 }
 
 func (s *Server) listVehicles(c *gin.Context) {
-	rows, err := s.DB.QueryContext(c, `SELECT id, name, license_plate, vehicle_type, location
-		FROM vehicles WHERE is_deleted=0 ORDER BY name COLLATE NOCASE`)
+	start, limit, paginated, ok := masterPagination(c)
+	if !ok {
+		return
+	}
+	search := strings.TrimSpace(c.Query("name"))
+	query := `FROM vehicles WHERE is_deleted=0`
+	args := make([]any, 0, 3)
+	if search != "" {
+		query += ` AND name LIKE ? COLLATE NOCASE`
+		args = append(args, "%"+search+"%")
+	}
+	total := 0
+	if paginated {
+		if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) `+query, args...).Scan(&total); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	selectQuery := `SELECT id, name, license_plate, vehicle_type, location ` + query + ` ORDER BY name COLLATE NOCASE`
+	selectArgs := append([]any(nil), args...)
+	if paginated {
+		selectQuery += ` LIMIT ? OFFSET ?`
+		selectArgs = append(selectArgs, limit, start)
+	}
+	rows, err := s.DB.QueryContext(c, selectQuery, selectArgs...)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -46,7 +73,83 @@ func (s *Server) listVehicles(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
+	if paginated {
+		c.JSON(http.StatusOK, gin.H{"data": results, "total": total})
+		return
+	}
 	c.JSON(http.StatusOK, results)
+}
+
+func (s *Server) updateVehicle(c *gin.Context) {
+	var input struct {
+		Name         string `json:"name"`
+		LicensePlate string `json:"licensePlate"`
+		VehicleType  string `json:"vehicleType"`
+		Location     string `json:"location"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name, input.LicensePlate = strings.TrimSpace(input.Name), strings.TrimSpace(input.LicensePlate)
+	input.VehicleType = strings.ToLower(strings.TrimSpace(input.VehicleType))
+	if input.Name == "" || input.LicensePlate == "" {
+		writeError(c, http.StatusBadRequest, "vehicle name and license plate are required")
+		return
+	}
+	if input.VehicleType != "motorcycle" && input.VehicleType != "car" {
+		writeError(c, http.StatusBadRequest, "vehicle type must be motorcycle or car")
+		return
+	}
+	result, err := s.DB.ExecContext(c, `UPDATE vehicles
+		SET name=?,license_plate=?,vehicle_type=?,location=?,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		input.Name, input.LicensePlate, input.VehicleType, strings.TrimSpace(input.Location),
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if updated, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+	} else if updated == 0 {
+		writeError(c, http.StatusNotFound, "vehicle not found")
+	} else {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (s *Server) deleteVehicle(c *gin.Context) {
+	result, err := s.DB.ExecContext(c, `UPDATE vehicles
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0
+		AND NOT EXISTS(SELECT 1 FROM maintenance_records WHERE vehicle_id=vehicles.id)`,
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if deleted, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+		return
+	} else if deleted > 0 {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	var exists, used bool
+	err = s.DB.QueryRowContext(c, `SELECT
+		EXISTS(SELECT 1 FROM vehicles WHERE id=? AND is_deleted=0),
+		EXISTS(SELECT 1 FROM maintenance_records WHERE vehicle_id=?)`, c.Param("id"), c.Param("id")).Scan(&exists, &used)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if !exists {
+		writeError(c, http.StatusNotFound, "vehicle not found")
+	} else if used {
+		writeError(c, http.StatusConflict, "vehicle is referenced by maintenance records and cannot be deleted")
+	} else {
+		writeError(c, http.StatusConflict, "vehicle could not be deleted")
+	}
 }
 
 func (s *Server) createVehicle(c *gin.Context) {
@@ -85,8 +188,31 @@ func (s *Server) createVehicle(c *gin.Context) {
 }
 
 func (s *Server) listMaintenanceCategories(c *gin.Context) {
-	rows, err := s.DB.QueryContext(c, `SELECT id,name,period_months,interval_km FROM maintenance_categories
-		WHERE is_deleted=0 ORDER BY name COLLATE NOCASE`)
+	start, limit, paginated, ok := masterPagination(c)
+	if !ok {
+		return
+	}
+	search := strings.TrimSpace(c.Query("name"))
+	query := `FROM maintenance_categories WHERE is_deleted=0`
+	args := make([]any, 0, 3)
+	if search != "" {
+		query += ` AND name LIKE ? COLLATE NOCASE`
+		args = append(args, "%"+search+"%")
+	}
+	total := 0
+	if paginated {
+		if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) `+query, args...).Scan(&total); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	selectQuery := `SELECT id,name,period_months,interval_km ` + query + ` ORDER BY name COLLATE NOCASE`
+	selectArgs := append([]any(nil), args...)
+	if paginated {
+		selectQuery += ` LIMIT ? OFFSET ?`
+		selectArgs = append(selectArgs, limit, start)
+	}
+	rows, err := s.DB.QueryContext(c, selectQuery, selectArgs...)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -108,7 +234,84 @@ func (s *Server) listMaintenanceCategories(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
+	if paginated {
+		c.JSON(http.StatusOK, gin.H{"data": results, "total": total})
+		return
+	}
 	c.JSON(http.StatusOK, results)
+}
+
+func (s *Server) updateMaintenanceCategory(c *gin.Context) {
+	var input struct {
+		Name         string `json:"name"`
+		PeriodMonths *int   `json:"periodMonths"`
+		IntervalKM   *int64 `json:"intervalKm"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" {
+		writeError(c, http.StatusBadRequest, "category name is required")
+		return
+	}
+	if input.PeriodMonths != nil && *input.PeriodMonths < 1 {
+		writeError(c, http.StatusBadRequest, "period must be positive")
+		return
+	}
+	if input.IntervalKM != nil && *input.IntervalKM < 1 {
+		writeError(c, http.StatusBadRequest, "odometer interval must be positive")
+		return
+	}
+	result, err := s.DB.ExecContext(c, `UPDATE maintenance_categories
+		SET name=?,period_months=?,interval_km=?,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		input.Name, input.PeriodMonths, input.IntervalKM, database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if updated, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+	} else if updated == 0 {
+		writeError(c, http.StatusNotFound, "maintenance category not found")
+	} else {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (s *Server) deleteMaintenanceCategory(c *gin.Context) {
+	result, err := s.DB.ExecContext(c, `UPDATE maintenance_categories
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0
+		AND NOT EXISTS(SELECT 1 FROM maintenance_records WHERE category_id=maintenance_categories.id)`,
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if deleted, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+		return
+	} else if deleted > 0 {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	var exists, used bool
+	err = s.DB.QueryRowContext(c, `SELECT
+		EXISTS(SELECT 1 FROM maintenance_categories WHERE id=? AND is_deleted=0),
+		EXISTS(SELECT 1 FROM maintenance_records WHERE category_id=?)`, c.Param("id"), c.Param("id")).Scan(&exists, &used)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if !exists {
+		writeError(c, http.StatusNotFound, "maintenance category not found")
+	} else if used {
+		writeError(c, http.StatusConflict, "maintenance category is referenced by maintenance records and cannot be deleted")
+	} else {
+		writeError(c, http.StatusConflict, "maintenance category could not be deleted")
+	}
 }
 
 func (s *Server) createMaintenanceCategory(c *gin.Context) {
@@ -145,6 +348,28 @@ func (s *Server) createMaintenanceCategory(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+func masterPagination(c *gin.Context) (start, limit int, paginated, ok bool) {
+	paginated = c.Query("start") != "" || c.Query("limit") != "" || c.Query("page") != ""
+	limit = 10
+	if raw := c.Query("start"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 0 {
+			writeError(c, http.StatusBadRequest, "start must be a non-negative integer")
+			return 0, 0, paginated, false
+		}
+		start = value
+	}
+	if raw := c.Query("limit"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 || value > 100 {
+			writeError(c, http.StatusBadRequest, "limit must be between 1 and 100")
+			return 0, 0, paginated, false
+		}
+		limit = value
+	}
+	return start, limit, paginated, true
 }
 
 func (s *Server) maintenanceDashboard(c *gin.Context) {
