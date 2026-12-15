@@ -15,9 +15,9 @@ type Installment struct {
 	RemainingPrincipalIDR int64  `json:"remainingPrincipal"`
 }
 
-func SimulateLoan(principalIDR int64, months int, annualRatePercent float64, kind string, firstDueOn string) ([]Installment, error) {
-	if principalIDR <= 0 || months <= 0 || annualRatePercent < 0 {
-		return nil, fmt.Errorf("principal and term must be positive, and rate cannot be negative")
+func SimulateLoan(principalIDR int64, months int, monthlyRatePercent float64, kind string, firstDueOn string) ([]Installment, error) {
+	if principalIDR <= 0 || months <= 0 || monthlyRatePercent < 0 || math.IsNaN(monthlyRatePercent) || math.IsInf(monthlyRatePercent, 0) {
+		return nil, fmt.Errorf("principal and term must be positive, and rate must be finite and non-negative")
 	}
 	if kind != "flat" && kind != "float" {
 		return nil, fmt.Errorf("interest type must be flat or float")
@@ -29,9 +29,9 @@ func SimulateLoan(principalIDR int64, months int, annualRatePercent float64, kin
 
 	schedule := make([]Installment, 0, months)
 	balance := principalIDR
-	monthlyRate := annualRatePercent / 1200
-	flatInterest := int64(math.Round(float64(principalIDR) * annualRatePercent / 100 * float64(months) / 12))
-	flatPrincipal, flatInterestPart := principalIDR/int64(months), flatInterest/int64(months)
+	monthlyRate := monthlyRatePercent / 100
+	flatInterestPart := int64(math.Round(float64(principalIDR) * monthlyRate))
+	flatPrincipal := principalIDR / int64(months)
 	floatPayment := float64(principalIDR) / float64(months)
 	if monthlyRate > 0 {
 		floatPayment = float64(principalIDR) * monthlyRate / (1 - math.Pow(1+monthlyRate, float64(-months)))
@@ -43,7 +43,6 @@ func SimulateLoan(principalIDR int64, months int, annualRatePercent float64, kin
 			principalPart, interestPart = flatPrincipal, flatInterestPart
 			if i == months {
 				principalPart = balance
-				interestPart = flatInterest - flatInterestPart*int64(months-1)
 			}
 			payment = principalPart + interestPart
 		} else {

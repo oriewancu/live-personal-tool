@@ -179,6 +179,7 @@ CREATE TABLE IF NOT EXISTS loan_sources (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     address TEXT NOT NULL DEFAULT '',
+    is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
     updated_at TEXT NOT NULL,
     base_updated_at TEXT,
     last_modified_by TEXT NOT NULL,
@@ -231,14 +232,16 @@ CREATE TABLE IF NOT EXISTS loan_payments (
     id TEXT PRIMARY KEY,
     installment_id TEXT NOT NULL REFERENCES loan_installments(id),
     paid_on TEXT NOT NULL,
-    amount_idr INTEGER NOT NULL CHECK (amount_idr > 0),
+    amount_idr INTEGER NOT NULL CHECK (amount_idr >= 0),
+    balance_used_idr INTEGER NOT NULL DEFAULT 0 CHECK (balance_used_idr >= 0),
     notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL,
     base_updated_at TEXT,
     last_modified_by TEXT NOT NULL,
     is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
     sync_status TEXT NOT NULL DEFAULT 'PENDING'
-        CHECK (sync_status IN ('SYNCED', 'PENDING', 'CONFLICT'))
+        CHECK (sync_status IN ('SYNCED', 'PENDING', 'CONFLICT')),
+    CHECK (amount_idr > 0 OR balance_used_idr > 0)
 );
 CREATE INDEX IF NOT EXISTS idx_loan_payments_date
     ON loan_payments(paid_on DESC) WHERE is_deleted = 0;

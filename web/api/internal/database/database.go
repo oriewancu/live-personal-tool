@@ -80,7 +80,125 @@ func initialize(db *sql.DB, bootstrapDir string) error {
 	if err != nil {
 		return fmt.Errorf("record database migration: %w", err)
 	}
+	if err := migrateLoanPaymentBalance(db); err != nil {
+		return fmt.Errorf("migrate loan payment balance: %w", err)
+	}
+	_, err = db.Exec(
+		"INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+		time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return fmt.Errorf("record database migration: %w", err)
+	}
+	if err := migrateLoanSourceActive(db); err != nil {
+		return fmt.Errorf("migrate loan source active status: %w", err)
+	}
+	_, err = db.Exec(
+		"INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(3, ?)",
+		time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return fmt.Errorf("record database migration: %w", err)
+	}
 	return nil
+}
+
+func migrateLoanSourceActive(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(loan_sources)")
+	if err != nil {
+		return err
+	}
+	hasActiveColumn := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "is_active" {
+			hasActiveColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if hasActiveColumn {
+		return nil
+	}
+	_, err = db.Exec("ALTER TABLE loan_sources ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1))")
+	return err
+}
+
+func migrateLoanPaymentBalance(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(loan_payments)")
+	if err != nil {
+		return err
+	}
+	hasBalanceColumn := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, columnType string
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &primaryKey); err != nil {
+			rows.Close()
+			return err
+		}
+		if name == "balance_used_idr" {
+			hasBalanceColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if hasBalanceColumn {
+		return nil
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		"ALTER TABLE loan_payments RENAME TO loan_payments_before_balance",
+		`CREATE TABLE loan_payments (
+			id TEXT PRIMARY KEY,
+			installment_id TEXT NOT NULL REFERENCES loan_installments(id),
+			paid_on TEXT NOT NULL,
+			amount_idr INTEGER NOT NULL CHECK (amount_idr >= 0),
+			balance_used_idr INTEGER NOT NULL DEFAULT 0 CHECK (balance_used_idr >= 0),
+			notes TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL,
+			base_updated_at TEXT,
+			last_modified_by TEXT NOT NULL,
+			is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+			sync_status TEXT NOT NULL DEFAULT 'PENDING'
+				CHECK (sync_status IN ('SYNCED', 'PENDING', 'CONFLICT')),
+			CHECK (amount_idr > 0 OR balance_used_idr > 0)
+		)`,
+		`INSERT INTO loan_payments(id,installment_id,paid_on,amount_idr,balance_used_idr,notes,updated_at,
+			base_updated_at,last_modified_by,is_deleted,sync_status)
+			SELECT id,installment_id,paid_on,amount_idr,0,notes,updated_at,base_updated_at,last_modified_by,
+				is_deleted,sync_status FROM loan_payments_before_balance`,
+		"DROP TABLE loan_payments_before_balance",
+		"CREATE INDEX IF NOT EXISTS idx_loan_payments_date ON loan_payments(paid_on DESC) WHERE is_deleted = 0",
+		"CREATE INDEX IF NOT EXISTS idx_loan_payments_installment ON loan_payments(installment_id) WHERE is_deleted = 0",
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func Timestamp() string {

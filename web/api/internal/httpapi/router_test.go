@@ -177,6 +177,348 @@ func TestMaintenanceTargetsAndTotals(t *testing.T) {
 	}
 }
 
+func TestCreditLoanSimulationUsesMonthlyRate(t *testing.T) {
+	router := testRouter(t)
+	response := perform(router, http.MethodPost, "/api/v1/credit-loans/simulate", map[string]any{
+		"principalIdr": 26_000_000, "termMonths": 24, "interestType": "flat",
+		"monthlyRatePercent": 0.88, "startedOn": "2026-01-31",
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("loan simulation status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var schedule []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &schedule); err != nil {
+		t.Fatal(err)
+	}
+	if len(schedule) != 24 {
+		t.Fatalf("installment count = %d, want 24", len(schedule))
+	}
+	if got := schedule[0]["installmentAmount"]; got != float64(1_312_133) {
+		t.Fatalf("first installment = %v, want 1312133", got)
+	}
+}
+
+func TestCreditLoanPaymentBalanceIsOptionalAndAppliedPerInstallment(t *testing.T) {
+	router := testRouter(t)
+	source := perform(router, http.MethodPost, "/api/v1/loan-sources", map[string]any{"name": "Test lender"})
+	if source.Code != http.StatusCreated {
+		t.Fatalf("create loan source status = %d, body = %s", source.Code, source.Body.String())
+	}
+
+	sourceID := responseJSON(t, source)["id"].(string)
+	loan := perform(router, http.MethodPost, "/api/v1/credit-loans", map[string]any{
+		"sourceId": sourceID, "programName": "Test loan", "principalIdr": 3000,
+		"termMonths": 3, "interestType": "flat", "monthlyRatePercent": 0,
+		"startedOn": time.Now().UTC().Format("2006-01-02"),
+	})
+	if loan.Code != http.StatusCreated {
+		t.Fatalf("create credit loan status = %d, body = %s", loan.Code, loan.Body.String())
+	}
+	loanID := responseJSON(t, loan)["id"].(string)
+	scheduleResponse := perform(router, http.MethodGet, "/api/v1/credit-loans/"+loanID+"/installments", nil)
+	if scheduleResponse.Code != http.StatusOK {
+		t.Fatalf("get installments status = %d, body = %s", scheduleResponse.Code, scheduleResponse.Body.String())
+	}
+	var schedule []map[string]any
+	if err := json.Unmarshal(scheduleResponse.Body.Bytes(), &schedule); err != nil {
+		t.Fatal(err)
+	}
+	installmentID := func(index int) string { return schedule[index]["id"].(string) }
+	paymentDate := time.Now().UTC().Format("2006-01-02")
+	pay := func(index int, amount int64) *httptest.ResponseRecorder {
+		return perform(router, http.MethodPost, "/api/v1/credit-loans/"+loanID+"/payments", map[string]any{
+			"installmentId": installmentID(index), "paidOn": paymentDate,
+			"amountIdr": amount,
+		})
+	}
+
+	firstPayment := pay(0, 2500)
+	if firstPayment.Code != http.StatusCreated {
+		t.Fatalf("first payment status = %d, body = %s", firstPayment.Code, firstPayment.Body.String())
+	}
+	firstPaymentData := responseJSON(t, firstPayment)
+	firstPaymentID := firstPaymentData["id"].(string)
+	if got := firstPaymentData["availableBalanceIDR"]; got != float64(1500) {
+		t.Fatalf("available balance after overpayment = %v, want 1500", got)
+	}
+	loanList := perform(router, http.MethodGet, "/api/v1/credit-loans", nil)
+	var loans []map[string]any
+	if err := json.Unmarshal(loanList.Body.Bytes(), &loans); err != nil {
+		t.Fatal(err)
+	}
+	if got := loans[0]["remainingAmountIDR"]; got != float64(2000) {
+		t.Fatalf("remaining installments after first payment = %v, want 2000", got)
+	}
+	if got := loans[0]["availableBalanceIDR"]; got != float64(1500) {
+		t.Fatalf("loan available balance = %v, want 1500", got)
+	}
+	scheduleResponse = perform(router, http.MethodGet, "/api/v1/credit-loans/"+loanID+"/installments", nil)
+	if err := json.Unmarshal(scheduleResponse.Body.Bytes(), &schedule); err != nil {
+		t.Fatal(err)
+	}
+	if got := schedule[1]["paidAmount"]; got != float64(0) {
+		t.Fatalf("payment excess should not auto-pay the next installment; paid = %v", got)
+	}
+
+	useBalance := func(index int, transfer int64) *httptest.ResponseRecorder {
+		return perform(router, http.MethodPost, "/api/v1/credit-loans/"+loanID+"/payments", map[string]any{
+			"installmentId": installmentID(index), "paidOn": paymentDate,
+			"amountIdr": transfer, "useAvailableBalance": true,
+		})
+	}
+	balanceOnlyPayment := useBalance(1, 0)
+	if balanceOnlyPayment.Code != http.StatusCreated {
+		t.Fatalf("balance-only payment status = %d, body = %s", balanceOnlyPayment.Code, balanceOnlyPayment.Body.String())
+	}
+	balanceOnlyData := responseJSON(t, balanceOnlyPayment)
+	balanceOnlyPaymentID := balanceOnlyData["id"].(string)
+	if got := balanceOnlyData["balanceUsedIdr"]; got != float64(1000) {
+		t.Fatalf("balance used on second installment = %v, want 1000", got)
+	}
+	finalPayment := useBalance(2, 500)
+	if finalPayment.Code != http.StatusCreated {
+		t.Fatalf("final payment using remaining balance status = %d, body = %s", finalPayment.Code, finalPayment.Body.String())
+	}
+	finalPaymentID := responseJSON(t, finalPayment)["id"].(string)
+	paymentDay, err := time.Parse("2006-01-02", paymentDate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updatePayment := func(id, paidOn string) *httptest.ResponseRecorder {
+		return perform(router, http.MethodPut, "/api/v1/credit-loans/"+loanID+"/payments/"+id,
+			map[string]any{"paidOn": paidOn})
+	}
+	earlierDate := paymentDay.AddDate(0, 0, -1).Format("2006-01-02")
+	if response := updatePayment(firstPaymentID, earlierDate); response.Code != http.StatusOK {
+		t.Fatalf("update payment date status = %d, body = %s", response.Code, response.Body.String())
+	}
+	laterDate := paymentDay.AddDate(0, 0, 1).Format("2006-01-02")
+	if response := updatePayment(firstPaymentID, laterDate); response.Code != http.StatusConflict {
+		t.Fatalf("move balance source after balance use status = %d, want 409", response.Code)
+	}
+
+	scheduleResponse = perform(router, http.MethodGet, "/api/v1/credit-loans/"+loanID+"/installments", nil)
+	if err := json.Unmarshal(scheduleResponse.Body.Bytes(), &schedule); err != nil {
+		t.Fatal(err)
+	}
+	wantPaid := []float64{1000, 1000, 1000}
+	for i, want := range wantPaid {
+		if got := schedule[i]["paidAmount"]; got != want {
+			t.Fatalf("installment %d paid amount = %v, want %v", i+1, got, want)
+		}
+	}
+
+	loansResponse := perform(router, http.MethodGet, "/api/v1/credit-loans", nil)
+	if err := json.Unmarshal(loansResponse.Body.Bytes(), &loans); err != nil {
+		t.Fatal(err)
+	}
+	if got := loans[0]["remainingAmountIDR"]; got != float64(0) {
+		t.Fatalf("remaining installment amount = %v, want 0", got)
+	}
+	if got := loans[0]["shortfallIDR"]; got != float64(0) {
+		t.Fatalf("overdue amount = %v, want 0 for future due dates", got)
+	}
+	if got := loans[0]["availableBalanceIDR"]; got != float64(0) {
+		t.Fatalf("available balance after payoff = %v, want 0", got)
+	}
+	paymentsResponse := perform(router, http.MethodGet, "/api/v1/credit-loans/"+loanID+"/payments", nil)
+	var payments []map[string]any
+	if err := json.Unmarshal(paymentsResponse.Body.Bytes(), &payments); err != nil {
+		t.Fatal(err)
+	}
+	if len(payments) != 3 {
+		t.Fatalf("payment history count = %d, want 3", len(payments))
+	}
+	foundUpdatedDate := false
+	for _, payment := range payments {
+		if payment["id"] == firstPaymentID && payment["paidOn"] == earlierDate {
+			foundUpdatedDate = true
+		}
+	}
+	if !foundUpdatedDate {
+		t.Fatal("updated payment date not returned in payment history")
+	}
+	dashboard := perform(router, http.MethodGet, "/api/v1/credit-loans/dashboard", nil)
+	if got := responseJSON(t, dashboard)["totalCreditLoanIDR"]; got != float64(0) {
+		t.Fatalf("outstanding principal after payoff = %v, want 0", got)
+	}
+
+	deletePayment := func(id string) *httptest.ResponseRecorder {
+		return perform(router, http.MethodDelete, "/api/v1/credit-loans/"+loanID+"/payments/"+id, nil)
+	}
+	if response := deletePayment(firstPaymentID); response.Code != http.StatusConflict {
+		t.Fatalf("delete payment with used balance status = %d, want 409", response.Code)
+	}
+	for _, id := range []string{finalPaymentID, balanceOnlyPaymentID, firstPaymentID} {
+		if response := deletePayment(id); response.Code != http.StatusNoContent {
+			t.Fatalf("delete payment %s status = %d, body = %s", id, response.Code, response.Body.String())
+		}
+	}
+	scheduleResponse = perform(router, http.MethodGet, "/api/v1/credit-loans/"+loanID+"/installments", nil)
+	if err := json.Unmarshal(scheduleResponse.Body.Bytes(), &schedule); err != nil {
+		t.Fatal(err)
+	}
+	for i, installment := range schedule {
+		if got := installment["paidAmount"]; got != float64(0) {
+			t.Fatalf("paid amount after deleting payments for installment %d = %v, want 0", i+1, got)
+		}
+	}
+
+	if response := perform(router, http.MethodDelete, "/api/v1/credit-loans/"+loanID, nil); response.Code != http.StatusNoContent {
+		t.Fatalf("delete credit loan status = %d, body = %s", response.Code, response.Body.String())
+	}
+	loansResponse = perform(router, http.MethodGet, "/api/v1/credit-loans", nil)
+	if err := json.Unmarshal(loansResponse.Body.Bytes(), &loans); err != nil {
+		t.Fatal(err)
+	}
+	if len(loans) != 0 {
+		t.Fatalf("credit loans after deletion = %d, want 0", len(loans))
+	}
+	paymentsResponse = perform(router, http.MethodGet, "/api/v1/credit-loans/"+loanID+"/payments", nil)
+	if err := json.Unmarshal(paymentsResponse.Body.Bytes(), &payments); err != nil {
+		t.Fatal(err)
+	}
+	if len(payments) != 0 {
+		t.Fatalf("payment history after deleting loan = %d, want 0", len(payments))
+	}
+}
+
+func TestLoanSourceCrudAndUsageRestrictions(t *testing.T) {
+	router := testRouter(t)
+	create := func(name string) string {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/loan-sources", map[string]any{
+			"name": name, "active": true,
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create source status = %d, body = %s", response.Code, response.Body.String())
+		}
+		return responseJSON(t, response)["id"].(string)
+	}
+
+	unusedID := create("Unused lender")
+	updateUnused := perform(router, http.MethodPut, "/api/v1/loan-sources/"+unusedID, map[string]any{
+		"name": "Updated lender", "address": "Address", "active": false,
+	})
+	if updateUnused.Code != http.StatusNoContent {
+		t.Fatalf("update source status = %d, body = %s", updateUnused.Code, updateUnused.Body.String())
+	}
+	inactiveLoans := perform(router, http.MethodPost, "/api/v1/credit-loans", map[string]any{
+		"sourceId": unusedID, "programName": "Inactive source loan", "principalIdr": 3000,
+		"termMonths": 3, "interestType": "flat", "monthlyRatePercent": 0,
+		"startedOn": time.Now().UTC().Format("2006-01-02"),
+	})
+	if inactiveLoans.Code != http.StatusConflict {
+		t.Fatalf("create loan with inactive source status = %d, want 409; body = %s", inactiveLoans.Code, inactiveLoans.Body.String())
+	}
+	activeList := perform(router, http.MethodGet, "/api/v1/loan-sources?active=true", nil)
+	var activeSources []map[string]any
+	if err := json.Unmarshal(activeList.Body.Bytes(), &activeSources); err != nil {
+		t.Fatal(err)
+	}
+	if len(activeSources) != 0 {
+		t.Fatalf("active source list = %v, want no inactive sources", activeSources)
+	}
+	deleteUnused := perform(router, http.MethodDelete, "/api/v1/loan-sources/"+unusedID, nil)
+	if deleteUnused.Code != http.StatusNoContent {
+		t.Fatalf("delete unused source status = %d, body = %s", deleteUnused.Code, deleteUnused.Body.String())
+	}
+
+	usedID := create("Used lender")
+	loan := perform(router, http.MethodPost, "/api/v1/credit-loans", map[string]any{
+		"sourceId": usedID, "programName": "Test loan", "principalIdr": 3000,
+		"termMonths": 3, "interestType": "flat", "monthlyRatePercent": 0,
+		"startedOn": time.Now().UTC().Format("2006-01-02"),
+	})
+	if loan.Code != http.StatusCreated {
+		t.Fatalf("create loan status = %d, body = %s", loan.Code, loan.Body.String())
+	}
+	usedList := perform(router, http.MethodGet, "/api/v1/loan-sources", nil)
+	var sources []map[string]any
+	if err := json.Unmarshal(usedList.Body.Bytes(), &sources); err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) != 1 || sources[0]["used"] != true {
+		t.Fatalf("used source listing = %v, want one source marked used", sources)
+	}
+	deleteUsed := perform(router, http.MethodDelete, "/api/v1/loan-sources/"+usedID, nil)
+	if deleteUsed.Code != http.StatusConflict {
+		t.Fatalf("delete used source status = %d, want 409; body = %s", deleteUsed.Code, deleteUsed.Body.String())
+	}
+	deactivateUsed := perform(router, http.MethodPut, "/api/v1/loan-sources/"+usedID, map[string]any{
+		"name": "Used lender", "address": "", "active": false,
+	})
+	if deactivateUsed.Code != http.StatusNoContent {
+		t.Fatalf("deactivate used source status = %d, body = %s", deactivateUsed.Code, deactivateUsed.Body.String())
+	}
+	inactiveList := perform(router, http.MethodGet, "/api/v1/loan-sources", nil)
+	sources = nil
+	if err := json.Unmarshal(inactiveList.Body.Bytes(), &sources); err != nil {
+		t.Fatal(err)
+	}
+	if len(sources) != 1 || sources[0]["active"] != false || sources[0]["used"] != true {
+		t.Fatalf("inactive used source listing = %v, want inactive and used", sources)
+	}
+}
+
+func TestCreditLoanListPaginationAndFilters(t *testing.T) {
+	router := testRouter(t)
+	createSource := func(name string) string {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/loan-sources", map[string]any{"name": name})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create source status = %d, body = %s", response.Code, response.Body.String())
+		}
+		return responseJSON(t, response)["id"].(string)
+	}
+	createLoan := func(sourceID, name string) {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/credit-loans", map[string]any{
+			"sourceId": sourceID, "programName": name, "principalIdr": 3000,
+			"termMonths": 3, "interestType": "flat", "monthlyRatePercent": 0,
+			"startedOn": time.Now().UTC().Format("2006-01-02"),
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create loan status = %d, body = %s", response.Code, response.Body.String())
+		}
+	}
+	sourceID := createSource("Primary lender")
+	otherSourceID := createSource("Other lender")
+	createLoan(sourceID, "Alpha program")
+	createLoan(sourceID, "Beta program")
+	createLoan(otherSourceID, "Gamma program")
+
+	type loanPage struct {
+		Data  []map[string]any `json:"data"`
+		Total int              `json:"total"`
+	}
+	getPage := func(path string) loanPage {
+		t.Helper()
+		response := perform(router, http.MethodGet, "/api/v1/credit-loans?"+path, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("list loans status = %d, body = %s", response.Code, response.Body.String())
+		}
+		var page loanPage
+		if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	searchPage := getPage("start=0&limit=10&search=Alpha")
+	if searchPage.Total != 1 || len(searchPage.Data) != 1 || searchPage.Data[0]["name"] != "Alpha program" {
+		t.Fatalf("search result = %+v, want only Alpha program", searchPage)
+	}
+	firstPage := getPage("start=0&limit=1&sourceId=" + sourceID)
+	secondPage := getPage("start=1&limit=1&sourceId=" + sourceID)
+	if firstPage.Total != 2 || secondPage.Total != 2 || len(firstPage.Data) != 1 || len(secondPage.Data) != 1 {
+		t.Fatalf("source pages = (%+v, %+v), want two pages of one loan", firstPage, secondPage)
+	}
+	if firstPage.Data[0]["id"] == secondPage.Data[0]["id"] {
+		t.Fatal("pagination returned the same loan on consecutive pages")
+	}
+}
+
 func TestRestoreRejectsInvalidArchive(t *testing.T) {
 	router := testRouter(t)
 	var body bytes.Buffer
