@@ -53,7 +53,7 @@ Ext.define('LivePersonalTool.view.Loan', {
           width: '100%',
           margin: '10 0 0',
           items: [
-            { text: 'New credit loan', cls: 'lpt-primary-button', handler: function () { me.openLoanForm(); } },
+            { text: 'New credit loan', handler: function () { me.openLoanForm(); } },
             { text: 'Source master', handler: function () { me.addSource(); } }
           ]
         }
@@ -317,7 +317,6 @@ Ext.define('LivePersonalTool.view.Loan', {
       border: false,
       tbar: [{
         text: 'Add source',
-        cls: 'lpt-primary-button',
         handler: function () {
           var record = Ext.create(sourceMasterStore.getModel(), {
             name: '',
@@ -467,7 +466,7 @@ Ext.define('LivePersonalTool.view.Loan', {
     var form = Ext.create('Ext.form.Panel', {
       bodyPadding: 14,
       scrollable: true,
-      defaults: { anchor: '100%', labelWidth: 145 },
+      defaults: { anchor: '100%' },
       items: [
         { xtype: 'combobox', name: 'sourceId', fieldLabel: 'Source loan', store: me.sourceStore, displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false },
         { xtype: 'textfield', name: 'programName', fieldLabel: 'Program name', allowBlank: false },
@@ -490,7 +489,7 @@ Ext.define('LivePersonalTool.view.Loan', {
         }
       ],
       buttons: [{
-        text: 'Save credit loan', cls: 'lpt-primary-button',
+        text: 'Save credit loan',
         handler: function (button) {
           if (!form.getForm().isValid()) { return; }
           var data = form.getForm().getValues();
@@ -503,7 +502,14 @@ Ext.define('LivePersonalTool.view.Loan', {
         }
       }, { text: 'Cancel', handler: function (button) { button.up('window').close(); } }]
     });
-    Ext.create('Ext.window.Window', { title: 'New credit loan', modal: true, width: 850, height: 760, layout: 'fit', items: [form] }).show();
+    Ext.create('Ext.window.Window', {
+      title: 'New credit loan',
+      modal: true,
+      width: Math.min(850, Ext.Element.getViewportWidth() - 32),
+      height: Math.min(760, Ext.Element.getViewportHeight() - 32),
+      layout: 'fit',
+      items: [form]
+    }).show();
   },
 
   simulate: function (form, store) {
@@ -578,7 +584,8 @@ Ext.define('LivePersonalTool.view.Loan', {
       Number(installment.get('installmentAmount')) - Number(installment.get('paidAmount')));
     var form = Ext.create('Ext.form.Panel', {
       bodyPadding: 16,
-      defaults: { anchor: '100%', labelWidth: 110 },
+      defaults: { anchor: '100%' },
+      scrollable: true,
       items: [
         { xtype: 'datefield', name: 'paidOn', fieldLabel: 'Payment date', value: new Date(), format: 'Y-m-d', submitFormat: 'Y-m-d', allowBlank: false },
         { xtype: 'displayfield', fieldLabel: 'Installment remaining', value: Api.idr(installmentRemainder) },
@@ -601,7 +608,7 @@ Ext.define('LivePersonalTool.view.Loan', {
         { xtype: 'numberfield', name: 'amountIdr', fieldLabel: 'Transfer (IDR)', value: installmentRemainder, minValue: 0, allowDecimals: false, allowBlank: false }
       ],
       buttons: [{
-        text: 'Record payment', cls: 'lpt-primary-button',
+        text: 'Record payment',
         handler: function (button) {
           if (!form.getForm().isValid()) { return; }
           var values = form.getForm().getValues();
@@ -621,6 +628,13 @@ Ext.define('LivePersonalTool.view.Loan', {
         }
       }, { text: 'Cancel', handler: function (button) { button.up('window').close(); } }]
     });
-    Ext.create('Ext.window.Window', { title: 'Mark installment payment', modal: true, width: 430, layout: 'fit', items: [form] }).show();
+    Ext.create('Ext.window.Window', {
+      title: 'Mark installment payment',
+      modal: true,
+      width: Math.min(430, Ext.Element.getViewportWidth() - 32),
+      maxHeight: Ext.Element.getViewportHeight() - 32,
+      layout: 'fit',
+      items: [form]
+    }).show();
   }
 });

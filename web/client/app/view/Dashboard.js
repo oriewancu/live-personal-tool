@@ -17,9 +17,10 @@ Ext.define('LivePersonalTool.view.Dashboard', {
       ]
     }, {
       xtype: 'container',
-      layout: { type: narrow ? 'vbox' : 'hbox', align: 'stretch' },
+      itemId: 'statsRow',
+      layout: 'column',
       defaults: {
-        xtype: 'panel', cls: 'lpt-card lpt-stat', flex: narrow ? 0 : 1,
+        xtype: 'panel', cls: 'lpt-card lpt-stat', columnWidth: narrow ? 1 : 1 / 3,
         height: 125, margin: '0 10 12 0', bodyPadding: 14
       },
       items: [
@@ -29,9 +30,10 @@ Ext.define('LivePersonalTool.view.Dashboard', {
       ]
     }, {
       xtype: 'container',
-      layout: { type: narrow ? 'vbox' : 'hbox', align: 'stretch' },
+      itemId: 'detailsRow',
+      layout: 'column',
       defaults: {
-        xtype: 'panel', cls: 'lpt-card', flex: narrow ? 0 : 1,
+        xtype: 'panel', cls: 'lpt-card', columnWidth: narrow ? 1 : 0.5,
         height: narrow ? 285 : undefined, minHeight: 285, margin: '0 10 12 0', bodyPadding: 14
       },
       items: [
@@ -69,8 +71,9 @@ Ext.define('LivePersonalTool.view.Dashboard', {
       ]
     }, {
       xtype: 'container',
-      layout: { type: narrow ? 'vbox' : 'hbox', align: 'stretch' },
-      defaults: { xtype: 'button', scale: 'large', flex: narrow ? 0 : 1, margin: '0 10 10 0' },
+      itemId: 'actionsRow',
+      layout: 'column',
+      defaults: { xtype: 'button', scale: 'large', columnWidth: narrow ? 1 : 1 / 3, margin: '0 10 10 0' },
       items: [
         { text: 'Log fit progress', handler: function () { Ext.ComponentQuery.query('lpt-main')[0].setPage('fit'); } },
         { text: 'Add maintenance', handler: function () { Ext.ComponentQuery.query('lpt-main')[0].setPage('vehicle'); } },
@@ -78,6 +81,26 @@ Ext.define('LivePersonalTool.view.Dashboard', {
       ]
     }];
     this.callParent();
+  },
+
+  syncResponsiveLayout: function (width) {
+    var narrow = width <= 720;
+    var rows = [
+      { row: this.down('#statsRow'), columnWidth: narrow ? 1 : 1 / 3, height: 125 },
+      { row: this.down('#detailsRow'), columnWidth: narrow ? 1 : 0.5, height: narrow ? 285 : 'auto' },
+      { row: this.down('#actionsRow') }
+    ];
+
+    rows.forEach(function (item) {
+      var columnWidth = item.columnWidth || (narrow ? 1 : 1 / 3);
+      item.row.items.each(function (child) {
+        child.columnWidth = columnWidth;
+        if (item.height) {
+          child.setHeight(item.height);
+        }
+      });
+      item.row.updateLayout();
+    });
   },
 
   statHTML: function (label, value, meta) {

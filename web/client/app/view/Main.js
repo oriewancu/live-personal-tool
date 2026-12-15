@@ -7,10 +7,10 @@ Ext.define('LivePersonalTool.view.Main', {
     var me = this;
     me.listeners = {
       afterrender: function () {
-        me.syncNavigationWidth(Ext.Element.getViewportWidth());
+        me.syncResponsiveLayout(Ext.Element.getViewportWidth());
       },
       resize: function (viewport, width) {
-        me.syncNavigationWidth(width);
+        me.syncResponsiveLayout(width);
       }
     };
     me.items = [{
@@ -42,12 +42,12 @@ Ext.define('LivePersonalTool.view.Main', {
       collapsed: Ext.Element.getViewportWidth() <= 720,
       title: 'Workspace',
       cls: 'lpt-nav',
-      bodyStyle: 'background:#1b3550',
       items: [{
         xtype: 'container',
         padding: 10,
         defaults: {
           xtype: 'button',
+          ui: 'plain-toolbar',
           width: '100%',
           margin: '3 0',
           scale: 'medium',
@@ -93,6 +93,14 @@ Ext.define('LivePersonalTool.view.Main', {
       if (page.refreshData) {
         page.refreshData();
       }
+    }
+  },
+
+  syncResponsiveLayout: function (width) {
+    this.syncNavigationWidth(width);
+    var dashboard = this.down('#dashboard');
+    if (dashboard && dashboard.syncResponsiveLayout) {
+      dashboard.syncResponsiveLayout(width);
     }
   },
 

@@ -21,7 +21,7 @@ Ext.define('LivePersonalTool.view.Fit', {
           width: '100%',
           margin: '10 0 0',
           items: [
-            { text: 'Add progress', cls: 'lpt-primary-button', handler: function () { me.addMeasurement(); } },
+            { text: 'Add progress', handler: function () { me.addMeasurement(); } },
             { text: 'Add activity', handler: function () { me.addActivity(); } },
             { text: 'Activity master', handler: function () { me.addActivityMaster(); } }
           ]
@@ -153,7 +153,8 @@ Ext.define('LivePersonalTool.view.Fit', {
     var me = this;
     var form = Ext.create('Ext.form.Panel', {
       bodyPadding: 16,
-      defaults: { anchor: '100%', labelWidth: 145, allowBlank: true },
+      scrollable: true,
+      defaults: { anchor: '100%', allowBlank: true },
       items: [
         { xtype: 'datefield', name: 'measuredOn', fieldLabel: 'Date', format: 'Y-m-d', submitFormat: 'Y-m-d', allowBlank: false, value: new Date() },
         { xtype: 'numberfield', name: 'weightKg', fieldLabel: 'Weight (kg)', minValue: 1, allowBlank: false },
@@ -165,7 +166,6 @@ Ext.define('LivePersonalTool.view.Fit', {
       ],
       buttons: [{
         text: 'Save',
-        cls: 'lpt-primary-button',
         handler: function (button) {
           if (!form.getForm().isValid()) { return; }
           var data = Ext.apply(form.getForm().getValues(), { kind: kind });
@@ -183,7 +183,11 @@ Ext.define('LivePersonalTool.view.Fit', {
     });
     Ext.create('Ext.window.Window', {
       title: kind === 'initial' ? 'Initial Fit Track setup' : 'Add progress',
-      modal: true, width: 520, layout: 'fit', items: [form]
+      modal: true,
+      width: Math.min(520, Ext.Element.getViewportWidth() - 32),
+      maxHeight: Ext.Element.getViewportHeight() - 32,
+      layout: 'fit',
+      items: [form]
     }).show();
   },
 
@@ -205,7 +209,8 @@ Ext.define('LivePersonalTool.view.Fit', {
     var activityStore = Api.store('/fit/activities', ['id', 'name']);
     var form = Ext.create('Ext.form.Panel', {
       bodyPadding: 16,
-      defaults: { anchor: '100%', labelWidth: 145 },
+      scrollable: true,
+      defaults: { anchor: '100%' },
       items: [
         {
           xtype: 'combobox', name: 'activityId', fieldLabel: 'Activity', store: activityStore,
@@ -220,7 +225,7 @@ Ext.define('LivePersonalTool.view.Fit', {
         { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes' }
       ],
       buttons: [{
-        text: 'Save activity', cls: 'lpt-primary-button',
+        text: 'Save activity',
         handler: function (button) {
           if (!form.getForm().isValid()) { return; }
           var data = form.getForm().getValues();
@@ -243,6 +248,13 @@ Ext.define('LivePersonalTool.view.Fit', {
         }
       }, { text: 'Cancel', handler: function (button) { button.up('window').close(); } }]
     });
-    Ext.create('Ext.window.Window', { title: 'Add activity', modal: true, width: 560, layout: 'fit', items: [form] }).show();
+    Ext.create('Ext.window.Window', {
+      title: 'Add activity',
+      modal: true,
+      width: Math.min(560, Ext.Element.getViewportWidth() - 32),
+      maxHeight: Ext.Element.getViewportHeight() - 32,
+      layout: 'fit',
+      items: [form]
+    }).show();
   }
 });

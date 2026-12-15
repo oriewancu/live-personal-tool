@@ -16,23 +16,23 @@ Ext.define('LivePersonalTool.view.Backup', {
     }, {
       xtype: 'panel',
       cls: 'lpt-card',
-      width: 720,
+      width: '100%',
       bodyPadding: 20,
       items: [
         { xtype: 'component', html: '<h3>Download a local backup</h3><p class="lpt-muted">The archive contains your application database and uploaded images. Google Drive credentials are excluded.</p>' },
-        { xtype: 'button', text: 'Download backup archive', cls: 'lpt-primary-button', margin: '0 0 24', handler: function () { window.location.assign('/api/v1/backup'); } },
+        { xtype: 'button', text: 'Download backup archive', margin: '0 0 24', handler: function () { window.location.assign('/api/v1/backup'); } },
         { xtype: 'component', html: '<h3>Restore from a backup</h3><p class="lpt-muted">Restoring replaces all current data and images. Download a backup first if you may need the current state.</p>' },
         {
           xtype: 'container',
           itemId: 'restoreForm',
           layout: { type: 'hbox', align: 'middle' },
           margin: '4 0 0',
+          width: '100%',
           items: [
             {
               xtype: 'filefield',
               name: 'backup',
               fieldLabel: 'Backup ZIP',
-              labelWidth: 90,
               buttonText: 'Choose file',
               accept: '.zip,application/zip',
               allowBlank: false,
@@ -41,7 +41,6 @@ Ext.define('LivePersonalTool.view.Backup', {
             {
               xtype: 'button',
               text: 'Restore backup',
-              cls: 'lpt-primary-button',
               margin: '0 0 0 10',
               handler: function () {
                 var fileField = me.down('[name=backup]');

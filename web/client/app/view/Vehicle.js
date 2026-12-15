@@ -10,10 +10,31 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     var me = this;
     me.vehicleStore = me.createMasterStore('/vehicles', ['id', 'name', 'licensePlate', 'vehicleType', 'location'], 100);
     me.categoryStore = me.createMasterStore('/maintenance-categories', ['id', 'name', 'periodMonths', 'intervalKm'], 100);
-    me.recordStore = Api.store('/maintenance?limit=10', [
-      'id', 'performedOn', 'vehicleId', 'vehicleName', 'licensePlate', 'categoryId',
-      'categoryName', 'name', 'odometerKm', 'targetDate', 'targetOdometerKm', 'totalCostIDR', 'notes'
-    ]);
+    me.recordStore = Ext.create('Ext.data.Store', {
+      fields: [
+        'id', 'performedOn', 'vehicleId', 'vehicleName', 'licensePlate', 'categoryId',
+        'categoryName', 'name', 'odometerKm', 'targetDate', 'targetOdometerKm', 'totalCostIDR', 'notes'
+      ],
+      pageSize: 10,
+      autoLoad: true,
+      proxy: {
+        type: 'ajax',
+        url: '/api/v1/maintenance?paginate=true',
+        headers: { 'X-Client-ID': Api.getClientID() },
+        reader: { type: 'json', rootProperty: 'data', totalProperty: 'total' },
+        listeners: {
+          exception: function (proxy, response) {
+            var message = 'Could not load maintenance records.';
+            try {
+              message = Ext.decode(response.responseText).error || message;
+            } catch (error) {
+              // Keep the generic message for non-JSON network failures.
+            }
+            Ext.Msg.alert('Load failed', Ext.String.htmlEncode(message));
+          }
+        }
+      }
+    });
     me.items = [{
       xtype: 'container',
       width: '100%',
@@ -27,7 +48,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
           width: '100%',
           margin: '10 0 0',
           items: [
-            { text: 'Add maintenance', cls: 'lpt-primary-button', handler: function () { me.addMaintenance(); } },
+            { text: 'Add maintenance', handler: function () { me.addMaintenance(); } },
             { text: 'Vehicle master', handler: function () { me.openVehicleMaster(); } },
             { text: 'Category master', handler: function () { me.openCategoryMaster(); } }
           ]
@@ -45,7 +66,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     }, {
       xtype: 'panel',
       cls: 'lpt-card',
-      title: 'Last 10 maintenance records',
+      title: 'Maintenance records',
       margin: '0 10 12 0',
       items: [{
         xtype: 'toolbar',
@@ -53,19 +74,18 @@ Ext.define('LivePersonalTool.view.Vehicle', {
         items: [
           { xtype: 'textfield', itemId: 'search', emptyText: 'Search maintenance', width: 135, enableKeyEvents: true, listeners: { keyup: { fn: me.reloadRecords, buffer: 350, scope: me } } },
           {
-            xtype: 'combobox', itemId: 'vehicleFilter', width: 130, emptyText: 'All vehicles',
-            store: me.vehicleStore, displayField: 'name', valueField: 'id', queryMode: 'local', editable: false,
-            listeners: { change: me.reloadRecords, scope: me }
+            xtype: 'tagfield', itemId: 'vehicleFilter', width: 220, emptyText: 'All vehicles',
+            store: me.vehicleStore, displayField: 'name', valueField: 'id', queryMode: 'local',
+            editable: false, filterPickList: true, listeners: { change: me.reloadRecords, scope: me }
           },
           {
-            xtype: 'combobox', itemId: 'categoryFilter', width: 135, emptyText: 'All categories',
-            store: me.categoryStore, displayField: 'name', valueField: 'id', queryMode: 'local', editable: false,
-            listeners: { change: me.reloadRecords, scope: me }
+            xtype: 'tagfield', itemId: 'categoryFilter', width: 220, emptyText: 'All categories',
+            store: me.categoryStore, displayField: 'name', valueField: 'id', queryMode: 'local',
+            editable: false, filterPickList: true, listeners: { change: me.reloadRecords, scope: me }
           },
           { xtype: 'datefield', itemId: 'fromDate', width: 115, emptyText: 'From', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: me.reloadRecords, scope: me } },
           { xtype: 'datefield', itemId: 'toDate', width: 115, emptyText: 'To', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: me.reloadRecords, scope: me } },
-          { xtype: 'tbfill' },
-          { text: 'Refresh', handler: function () { me.refreshData(); } }
+          { text: 'Clear filters', handler: function () { me.clearRecordFilters(); } }
         ]
       }, {
         xtype: 'grid',
@@ -83,7 +103,13 @@ Ext.define('LivePersonalTool.view.Vehicle', {
             var odo = record.get('targetOdometerKm');
             return Ext.String.htmlEncode(date) + (odo ? ' / ' + Ext.util.Format.number(odo, '0,000') + ' km' : '');
           } }
-        ]
+        ],
+        dockedItems: [{
+          xtype: 'pagingtoolbar',
+          store: me.recordStore,
+          dock: 'bottom',
+          displayInfo: true
+        }]
       }]
     }];
     me.callParent();
@@ -117,28 +143,47 @@ Ext.define('LivePersonalTool.view.Vehicle', {
   reloadRecords: function () {
     var me = this;
     if (!me.rendered) { return; }
-    var params = new URLSearchParams({ limit: '10' });
+    var params = new URLSearchParams({ paginate: 'true' });
     var search = me.down('#search').getValue();
-    var vehicleId = me.down('#vehicleFilter').getValue();
-    var categoryId = me.down('#categoryFilter').getValue();
+    var vehicleIds = me.down('#vehicleFilter').getValue() || [];
+    var categoryIds = me.down('#categoryFilter').getValue() || [];
     var from = me.down('#fromDate').getSubmitValue();
     var to = me.down('#toDate').getSubmitValue();
+    if (!Ext.isArray(vehicleIds)) { vehicleIds = [vehicleIds]; }
+    if (!Ext.isArray(categoryIds)) { categoryIds = [categoryIds]; }
     if (search) { params.set('search', search); }
-    if (vehicleId) { params.set('vehicleId', vehicleId); }
-    if (categoryId) { params.set('categoryId', categoryId); }
+    vehicleIds.forEach(function (id) { if (id) { params.append('vehicleId', id); } });
+    categoryIds.forEach(function (id) { if (id) { params.append('categoryId', id); } });
     if (from) { params.set('from', from); }
     if (to) { params.set('to', to); }
     me.recordStore.getProxy().setUrl('/api/v1/maintenance?' + params.toString());
-    me.recordStore.load();
-    var vehicleQuery = vehicleId ? '?vehicleId=' + encodeURIComponent(vehicleId) : '';
+    me.recordStore.loadPage(1);
+    var vehicleParams = new URLSearchParams({ period: 'month' });
+    vehicleIds.forEach(function (id) { if (id) { vehicleParams.append('vehicleId', id); } });
     Api.request({
-      url: '/maintenance/dashboard?period=month' + (vehicleQuery ? '&' + vehicleQuery.slice(1) : ''),
-      success: function (data) { me.down('#monthCost').update(me.statHTML('This month', Api.idr(data.expenditureIDR), vehicleId ? 'Selected vehicle' : 'All vehicles')); }
+      url: '/maintenance/dashboard?' + vehicleParams.toString(),
+      success: function (data) { me.down('#monthCost').update(me.statHTML('This month', Api.idr(data.expenditureIDR), vehicleIds.length ? 'Selected vehicles' : 'All vehicles')); }
     });
+    vehicleParams.set('period', 'year');
     Api.request({
-      url: '/maintenance/dashboard?period=year' + (vehicleQuery ? '&' + vehicleQuery.slice(1) : ''),
-      success: function (data) { me.down('#yearCost').update(me.statHTML('This year', Api.idr(data.expenditureIDR), vehicleId ? 'Selected vehicle' : 'All vehicles')); }
+      url: '/maintenance/dashboard?' + vehicleParams.toString(),
+      success: function (data) { me.down('#yearCost').update(me.statHTML('This year', Api.idr(data.expenditureIDR), vehicleIds.length ? 'Selected vehicles' : 'All vehicles')); }
     });
+  },
+
+  clearRecordFilters: function () {
+    var me = this;
+    var fields = ['#search', '#vehicleFilter', '#categoryFilter', '#fromDate', '#toDate'].map(function (selector) {
+      return me.down(selector);
+    });
+    fields.forEach(function (field) { field.suspendEvents(); });
+    me.down('#search').setValue('');
+    me.down('#vehicleFilter').clearValue();
+    me.down('#categoryFilter').clearValue();
+    me.down('#fromDate').setValue(null);
+    me.down('#toDate').setValue(null);
+    fields.forEach(function (field) { field.resumeEvents(); });
+    me.reloadRecords();
   },
 
   createMasterStore: function (url, fields, pageSize) {
@@ -236,7 +281,6 @@ Ext.define('LivePersonalTool.view.Vehicle', {
       border: false,
       tbar: [{
         text: 'Add',
-        cls: 'lpt-primary-button',
         handler: function () {
           var record = Ext.create(config.store.getModel(), config.createRecord());
           config.store.insert(0, record);
@@ -368,7 +412,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
           bodyPadding: 10,
           scrollable: true,
           layout: 'anchor',
-          defaults: { anchor: '100%', labelWidth: 145 },
+          defaults: { anchor: '100%' },
           items: [
             { xtype: 'combobox', name: 'vehicleId', fieldLabel: 'Vehicle', store: me.vehicleStore, displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false },
             {
@@ -427,7 +471,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
           bodyPadding: 10,
           scrollable: true,
           layout: 'anchor',
-          defaults: { anchor: '100%', labelWidth: 145 },
+          defaults: { anchor: '100%' },
           items: [
             { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes', height: 100 },
             {
@@ -475,7 +519,6 @@ Ext.define('LivePersonalTool.view.Vehicle', {
           {
             text: 'Next',
             itemId: 'wizardNext',
-            cls: 'lpt-primary-button',
             handler: function () {
               var current = form.down('#wizardCards').getLayout().getActiveItem();
               var valid = true;
@@ -510,7 +553,6 @@ Ext.define('LivePersonalTool.view.Vehicle', {
           {
             text: 'Save maintenance',
             itemId: 'wizardSave',
-            cls: 'lpt-primary-button',
             hidden: true,
             handler: function (button) {
               if (!form.getForm().isValid()) { return; }
@@ -567,7 +609,14 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     form.autoTargetDate = false;
     form.autoTargetOdo = false;
     form.maintenanceStep = 0;
-    window = Ext.create('Ext.window.Window', { title: 'Add maintenance record', modal: true, width: 800, height: 760, layout: 'fit', items: [form] });
+    window = Ext.create('Ext.window.Window', {
+      title: 'Add maintenance record',
+      modal: true,
+      width: Math.min(800, Ext.Element.getViewportWidth() - 32),
+      height: Math.min(760, Ext.Element.getViewportHeight() - 32),
+      layout: 'fit',
+      items: [form]
+    });
     window.show();
     updateCostSummary();
   },

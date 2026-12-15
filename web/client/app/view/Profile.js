@@ -18,23 +18,23 @@ Ext.define('LivePersonalTool.view.Profile', {
       itemId: 'profileForm',
       cls: 'lpt-card',
       bodyPadding: 20,
-      width: 720,
-      defaults: { anchor: '100%', labelWidth: 140 },
+      width: '100%',
+      defaults: { anchor: '100%' },
       items: [
         { xtype: 'textfield', name: 'fullName', fieldLabel: 'Full name', allowBlank: false },
         { xtype: 'datefield', name: 'dateOfBirth', fieldLabel: 'Date of birth', format: 'Y-m-d', submitFormat: 'Y-m-d' },
         { xtype: 'textfield', name: 'address', fieldLabel: 'Address' },
         { xtype: 'textfield', name: 'email', fieldLabel: 'Email', vtype: 'email' },
         {
-          xtype: 'container', layout: { type: 'hbox', align: 'middle' }, margin: '8 0 12',
+          xtype: 'container', layout: { type: 'hbox', align: 'middle' }, margin: '8 0 12', width: '100%',
           items: [
             { xtype: 'component', itemId: 'photoPreview', width: 90, height: 90, cls: 'lpt-photo-preview', html: '<div class="lpt-photo-placeholder">No photo</div>' },
-            { xtype: 'filefield', name: 'photo', itemId: 'photoField', fieldLabel: 'Profile photo', labelWidth: 115, buttonText: 'Choose image', margin: '0 0 0 16', width: 420, accept: 'image/*', listeners: { change: function (field) { me.uploadPhoto(field); } } }
+            { xtype: 'filefield', name: 'photo', itemId: 'photoField', fieldLabel: 'Profile photo', buttonText: 'Choose image', margin: '0 0 0 16', flex: 1, accept: 'image/*', listeners: { change: function (field) { me.uploadPhoto(field); } } }
           ]
         }
       ],
       buttons: [{
-        text: 'Save profile', cls: 'lpt-primary-button',
+        text: 'Save profile',
         handler: function () {
           var form = me.down('#profileForm');
           if (!form.getForm().isValid()) { return; }

@@ -392,10 +392,7 @@ func (s *Server) maintenanceDashboard(c *gin.Context) {
 			FROM maintenance_service_fees WHERE is_deleted=0 GROUP BY maintenance_id) sf ON sf.maintenance_id=m.id
 		WHERE v.is_deleted=0`
 	args := []any{from.Format("2006-01-02")}
-	if vehicleID := c.Query("vehicleId"); vehicleID != "" {
-		query += ` AND v.id=?`
-		args = append(args, vehicleID)
-	}
+	query, args = appendIDFilter(query, args, "v.id", c.QueryArray("vehicleId"))
 	var vehicleCount int
 	var expenditure int64
 	if err := s.DB.QueryRowContext(c, query, args...).Scan(&vehicleCount, &expenditure); err != nil {
@@ -410,10 +407,10 @@ func (s *Server) maintenanceDashboard(c *gin.Context) {
 }
 
 func (s *Server) listMaintenance(c *gin.Context) {
-	query := `SELECT m.id,m.performed_on,m.vehicle_id,v.name,v.license_plate,m.category_id,cat.name,
+	selectQuery := `SELECT m.id,m.performed_on,m.vehicle_id,v.name,v.license_plate,m.category_id,cat.name,
 		m.maintenance_name,m.odometer_km,m.target_date,m.target_odometer_km,m.notes,
-		COALESCE(sp.total,0)+COALESCE(sf.total,0) total_idr
-		FROM maintenance_records m
+		COALESCE(sp.total,0)+COALESCE(sf.total,0) total_idr`
+	fromQuery := `FROM maintenance_records m
 		JOIN vehicles v ON v.id=m.vehicle_id AND v.is_deleted=0
 		JOIN maintenance_categories cat ON cat.id=m.category_id AND cat.is_deleted=0
 		LEFT JOIN (SELECT maintenance_id,SUM(ROUND(quantity*unit_price_idr)) total FROM maintenance_spare_parts WHERE is_deleted=0 GROUP BY maintenance_id) sp ON sp.maintenance_id=m.id
@@ -421,23 +418,17 @@ func (s *Server) listMaintenance(c *gin.Context) {
 		WHERE m.is_deleted=0`
 	args := make([]any, 0)
 	if search := strings.TrimSpace(c.Query("search")); search != "" {
-		query += ` AND m.maintenance_name LIKE ?`
+		fromQuery += ` AND m.maintenance_name LIKE ?`
 		args = append(args, "%"+search+"%")
 	}
-	if id := c.Query("vehicleId"); id != "" {
-		query += ` AND m.vehicle_id=?`
-		args = append(args, id)
-	}
-	if id := c.Query("categoryId"); id != "" {
-		query += ` AND m.category_id=?`
-		args = append(args, id)
-	}
+	fromQuery, args = appendIDFilter(fromQuery, args, "m.vehicle_id", c.QueryArray("vehicleId"))
+	fromQuery, args = appendIDFilter(fromQuery, args, "m.category_id", c.QueryArray("categoryId"))
 	if date := c.Query("from"); date != "" {
 		if err := validateDate(date); err != nil {
 			writeError(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		query += ` AND m.performed_on>=?`
+		fromQuery += ` AND m.performed_on>=?`
 		args = append(args, date)
 	}
 	if date := c.Query("to"); date != "" {
@@ -445,7 +436,7 @@ func (s *Server) listMaintenance(c *gin.Context) {
 			writeError(c, http.StatusBadRequest, err.Error())
 			return
 		}
-		query += ` AND m.performed_on<=?`
+		fromQuery += ` AND m.performed_on<=?`
 		args = append(args, date)
 	}
 	if from, to := c.Query("from"), c.Query("to"); from != "" && to != "" && from > to {
@@ -461,8 +452,31 @@ func (s *Server) listMaintenance(c *gin.Context) {
 		}
 		limit = value
 	}
-	query += ` ORDER BY m.performed_on DESC,m.updated_at DESC LIMIT ?`
+	paginated := c.Query("paginate") == "true" || c.Query("paginate") == "1"
+	start := 0
+	if paginated {
+		if raw := c.Query("start"); raw != "" {
+			value, err := strconv.Atoi(raw)
+			if err != nil || value < 0 {
+				writeError(c, http.StatusBadRequest, "start must be a non-negative integer")
+				return
+			}
+			start = value
+		}
+	}
+	total := 0
+	if paginated {
+		if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) `+fromQuery, args...).Scan(&total); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	query := selectQuery + ` ` + fromQuery + ` ORDER BY m.performed_on DESC,m.updated_at DESC LIMIT ?`
 	args = append(args, limit)
+	if paginated {
+		query += ` OFFSET ?`
+		args = append(args, start)
+	}
 	rows, err := s.DB.QueryContext(c, query, args...)
 	if err != nil {
 		serverError(c, err)
@@ -491,7 +505,29 @@ func (s *Server) listMaintenance(c *gin.Context) {
 		serverError(c, err)
 		return
 	}
+	if paginated {
+		c.JSON(http.StatusOK, gin.H{"data": results, "total": total})
+		return
+	}
 	c.JSON(http.StatusOK, results)
+}
+
+func appendIDFilter(query string, args []any, column string, ids []string) (string, []any) {
+	filteredIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			filteredIDs = append(filteredIDs, id)
+		}
+	}
+	if len(filteredIDs) == 0 {
+		return query, args
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(filteredIDs)), ",")
+	query += ` AND ` + column + ` IN (` + placeholders + `)`
+	for _, id := range filteredIDs {
+		args = append(args, id)
+	}
+	return query, args
 }
 
 type costLineInput struct {

@@ -177,6 +177,76 @@ func TestMaintenanceTargetsAndTotals(t *testing.T) {
 	}
 }
 
+func TestMaintenanceListingPaginationAndMultipleFilters(t *testing.T) {
+	router := testRouter(t)
+	createVehicle := func(name, plate string) string {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/vehicles", map[string]any{
+			"name": name, "licensePlate": plate, "vehicleType": "car",
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create vehicle status = %d, body = %s", response.Code, response.Body.String())
+		}
+		return responseJSON(t, response)["id"].(string)
+	}
+	createCategory := func(name string) string {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/maintenance-categories", map[string]any{"name": name})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create category status = %d, body = %s", response.Code, response.Body.String())
+		}
+		return responseJSON(t, response)["id"].(string)
+	}
+	createMaintenance := func(vehicleID, categoryID, name string) {
+		t.Helper()
+		response := perform(router, http.MethodPost, "/api/v1/maintenance", map[string]any{
+			"vehicleId": vehicleID, "categoryId": categoryID, "name": name,
+			"performedOn": time.Now().UTC().Format("2006-01-02"),
+		})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create maintenance status = %d, body = %s", response.Code, response.Body.String())
+		}
+	}
+
+	firstVehicle := createVehicle("First vehicle", "MULTI-1")
+	secondVehicle := createVehicle("Second vehicle", "MULTI-2")
+	firstCategory := createCategory("First category")
+	secondCategory := createCategory("Second category")
+	excludedCategory := createCategory("Excluded category")
+	createMaintenance(firstVehicle, firstCategory, "First work")
+	createMaintenance(secondVehicle, secondCategory, "Second work")
+	createMaintenance(firstVehicle, excludedCategory, "Excluded work")
+
+	response := perform(router, http.MethodGet,
+		"/api/v1/maintenance?paginate=true&start=1&limit=1&vehicleId="+firstVehicle+
+			"&vehicleId="+secondVehicle+"&categoryId="+firstCategory+"&categoryId="+secondCategory, nil)
+	if response.Code != http.StatusOK {
+		t.Fatalf("paginated maintenance status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var page struct {
+		Data  []map[string]any `json:"data"`
+		Total int              `json:"total"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 2 || len(page.Data) != 1 {
+		t.Fatalf("paginated maintenance = %+v, want total 2 and one row", page)
+	}
+	if got := page.Data[0]["categoryId"]; got != firstCategory && got != secondCategory {
+		t.Fatalf("page row category = %v, want one of selected categories", got)
+	}
+
+	dashboard := perform(router, http.MethodGet,
+		"/api/v1/maintenance/dashboard?period=year&vehicleId="+firstVehicle+"&vehicleId="+secondVehicle, nil)
+	if dashboard.Code != http.StatusOK {
+		t.Fatalf("filtered maintenance dashboard status = %d, body = %s", dashboard.Code, dashboard.Body.String())
+	}
+	if got := responseJSON(t, dashboard)["vehicleCount"]; got != float64(2) {
+		t.Fatalf("filtered vehicle count = %v, want 2", got)
+	}
+}
+
 func TestCreditLoanSimulationUsesMonthlyRate(t *testing.T) {
 	router := testRouter(t)
 	response := perform(router, http.MethodPost, "/api/v1/credit-loans/simulate", map[string]any{
