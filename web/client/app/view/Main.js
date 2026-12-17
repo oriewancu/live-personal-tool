@@ -18,7 +18,7 @@ Ext.define('LivePersonalTool.view.Main', {
       xtype: 'toolbar',
       height: 58,
       items: [
-        { xtype: 'image', src: '/resources/icon.png', width: 40 },
+        { xtype: 'image', src: '/resources/icon.png', width: 40, height: 40 },
         { xtype: 'component', html: '<b>Live Personal Tool</b>', width: 230, style: 'font-size: 18px; line-height: 40px; color: #23384a;' },
         { xtype: 'tbfill' },
         {
@@ -52,16 +52,18 @@ Ext.define('LivePersonalTool.view.Main', {
           scale: 'medium',
           toggleGroup: 'lpt-nav',
           enableToggle: true,
+          iconAlign: 'left',
+          textAlign: 'left',
           handler: function (button) { me.setPage(button.pageKey); }
         },
         items: [
-          { text: 'Overview', pageKey: 'dashboard', pressed: true },
-          { text: 'Fit Track', pageKey: 'fit' },
-          { text: 'Vehicle Maintenance', pageKey: 'vehicle' },
-          { text: 'Credit Loan Monitor', pageKey: 'loan' },
-          { text: 'Profile Settings', pageKey: 'profile' },
-          { text: 'Backup & Restore', pageKey: 'backup' },
-          { text: 'Sync & Conflicts', pageKey: 'sync' }
+          { text: 'Overview', iconCls: 'x-fa fa-home', pageKey: 'dashboard', pressed: true },
+          { text: 'Fit Track', iconCls: 'x-fa fa-heartbeat', pageKey: 'fit' },
+          { text: 'Vehicle Maintenance', iconCls: 'x-fa fa-wrench', pageKey: 'vehicle' },
+          { text: 'Credit Loan Monitor', iconCls: 'x-fa fa-credit-card', pageKey: 'loan' },
+          { text: 'Profile Settings', iconCls: 'x-fa fa-user', pageKey: 'profile' },
+          { text: 'Backup & Restore', iconCls: 'x-fa fa-database', pageKey: 'backup' },
+          { text: 'Sync & Conflicts', iconCls: 'x-fa fa-refresh', pageKey: 'sync' }
         ]
       }]
     }, {

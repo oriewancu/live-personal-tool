@@ -1,6 +1,8 @@
 html, body { height: 100%; margin: 0; background: #f3f6f8; }
-.lpt-nav .x-btn { text-align: left; }
-.lpt-content { padding: 18px; background: #f3f6f8; overflow-x: hidden; }
+.lpt-nav .x-btn,
+.lpt-nav .x-btn-inner { text-align: left; }
+.lpt-nav .x-btn-icon-el { margin-right: 8px; }
+.lpt-content { padding: 0 18px 18px; background: #f3f6f8; overflow-x: hidden; }
 .lpt-page-title { font-size: 22px; font-weight: 600; color: #23384a; }
 .lpt-subtitle { color: #718393; }
 .lpt-card { border: 1px solid #e4eaee; border-radius: 8px; }
