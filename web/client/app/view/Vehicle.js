@@ -102,7 +102,22 @@ Ext.define('LivePersonalTool.view.Vehicle', {
             var date = value || '—';
             var odo = record.get('targetOdometerKm');
             return Ext.String.htmlEncode(date) + (odo ? ' / ' + Ext.util.Format.number(odo, '0,000') + ' km' : '');
-          } }
+          } },
+          {
+            xtype: 'actioncolumn', text: 'Actions', width: 104, tdCls: 'lpt-maintenance-actions',
+            items: [
+              {
+                iconCls: 'x-fa fa-edit',
+                tooltip: 'Edit maintenance',
+                handler: function (grid, rowIndex) { me.editMaintenance(grid.getStore().getAt(rowIndex)); }
+              },
+              {
+                iconCls: 'x-fa fa-trash',
+                tooltip: 'Delete maintenance',
+                handler: function (grid, rowIndex) { me.deleteMaintenance(grid.getStore().getAt(rowIndex)); }
+              }
+            ]
+          }
         ],
         dockedItems: [{
           xtype: 'pagingtoolbar',
@@ -375,13 +390,40 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     return grid;
   },
 
-  addMaintenance: function () {
+  editMaintenance: function (record) {
     var me = this;
+    Api.request({
+      url: '/maintenance/' + encodeURIComponent(record.get('id')),
+      success: function (details) { me.addMaintenance(details); },
+      failure: function (message) { Ext.Msg.alert('Load failed', Ext.String.htmlEncode(message)); }
+    });
+  },
+
+  deleteMaintenance: function (record) {
+    var me = this;
+    Ext.Msg.confirm('Delete maintenance?', 'Delete "' + Ext.String.htmlEncode(record.get('name')) +
+      '"? This will also remove its costs and documentation from the active record.', function (answer) {
+      if (answer !== 'yes') { return; }
+      Api.request({
+        url: '/maintenance/' + encodeURIComponent(record.get('id')),
+        method: 'DELETE',
+        success: function () {
+          me.refreshData();
+          Api.toast('Maintenance record deleted.');
+        },
+        failure: function (message) { Ext.Msg.alert('Delete failed', Ext.String.htmlEncode(message)); }
+      });
+    });
+  },
+
+  addMaintenance: function (existingRecord) {
+    var me = this;
+    var isEditing = Boolean(existingRecord);
     var form;
     var window;
     var partsStore = Ext.create('Ext.data.Store', { fields: ['name', 'quantity', 'unitPriceIdr'], data: [] });
     var feesStore = Ext.create('Ext.data.Store', { fields: ['name', 'priceIdr'], data: [] });
-    var documentsStore = Ext.create('Ext.data.Store', { fields: ['name', 'size', 'file'], data: [] });
+    var documentsStore = Ext.create('Ext.data.Store', { fields: ['id', 'name', 'size', 'file', 'filePath'], data: [] });
     var formatAmount = function (amount) { return Api.idr(Math.round(amount || 0)); };
     var updateCostSummary = function () {
       if (!form || !form.rendered) { return; }
@@ -419,14 +461,19 @@ Ext.define('LivePersonalTool.view.Vehicle', {
               xtype: 'combobox', name: 'categoryId', fieldLabel: 'Category', store: me.categoryStore,
               displayField: 'name', valueField: 'id', queryMode: 'local', forceSelection: true, allowBlank: false,
               listeners: {
-                change: function () { form.autoTargetDate = false; form.autoTargetOdo = false; me.updateTargets(form); }
+                change: function () {
+                  if (form.loadingMaintenanceRecord) { return; }
+                  form.autoTargetDate = false;
+                  form.autoTargetOdo = false;
+                  me.updateTargets(form);
+                }
               }
             },
             { xtype: 'textfield', name: 'name', fieldLabel: 'Maintenance name', allowBlank: false },
-            { xtype: 'datefield', name: 'performedOn', fieldLabel: 'Maintenance date', format: 'Y-m-d', submitFormat: 'Y-m-d', value: new Date(), allowBlank: false, listeners: { change: function () { me.updateTargets(form); } } },
-            { xtype: 'numberfield', name: 'odometerKm', fieldLabel: 'Odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function () { me.updateTargets(form); } } },
-            { xtype: 'datefield', name: 'targetDate', fieldLabel: 'Target date', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function (field) { if (!field.autoChanging) { form.autoTargetDate = true; } } } },
-            { xtype: 'numberfield', name: 'targetOdometerKm', fieldLabel: 'Target odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function (field) { if (!field.autoChanging) { form.autoTargetOdo = true; } } } }
+            { xtype: 'datefield', name: 'performedOn', fieldLabel: 'Maintenance date', format: 'Y-m-d', submitFormat: 'Y-m-d', value: new Date(), allowBlank: false, listeners: { change: function () { if (!form.loadingMaintenanceRecord) { me.updateTargets(form); } } } },
+            { xtype: 'numberfield', name: 'odometerKm', fieldLabel: 'Odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function () { if (!form.loadingMaintenanceRecord) { me.updateTargets(form); } } } },
+            { xtype: 'datefield', name: 'targetDate', fieldLabel: 'Target date', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function (field) { if (!form.loadingMaintenanceRecord && !field.autoChanging) { form.autoTargetDate = true; } } } },
+            { xtype: 'numberfield', name: 'targetOdometerKm', fieldLabel: 'Target odometer (km)', minValue: 0, allowDecimals: false, listeners: { change: function (field) { if (!form.loadingMaintenanceRecord && !field.autoChanging) { form.autoTargetOdo = true; } } } }
           ]
         }, {
           xtype: 'panel',
@@ -568,15 +615,21 @@ Ext.define('LivePersonalTool.view.Vehicle', {
               data.serviceFees = feesStore.getRange().map(function (record) {
                 return { name: record.get('name'), priceIdr: Number(record.get('priceIdr')) };
               });
+              data.existingImageIds = documentsStore.getRange().filter(function (record) {
+                return Boolean(record.get('id'));
+              }).map(function (record) { return record.get('id'); });
               Api.request({
-                url: '/maintenance', method: 'POST', data: data,
+                url: '/maintenance' + (isEditing ? '/' + encodeURIComponent(existingRecord.id) : ''),
+                method: isEditing ? 'PUT' : 'POST',
+                data: data,
                 success: function (response) {
-                  var files = documentsStore.getRange().map(function (record) { return record.get('file'); });
+                  var maintenanceID = isEditing ? existingRecord.id : response.id;
+                  var files = documentsStore.getRange().map(function (record) { return record.get('file'); }).filter(Boolean);
                   var uploads = files.reduce(function (promise, file) {
                     return promise.then(function () {
                       var body = new FormData();
                       body.append('image', file);
-                      return fetch('/api/v1/maintenance/' + encodeURIComponent(response.id) + '/images', {
+                      return fetch('/api/v1/maintenance/' + encodeURIComponent(maintenanceID) + '/images', {
                         method: 'POST', headers: { 'X-Client-ID': Api.getClientID() }, body: body
                       }).then(function (upload) {
                         if (!upload.ok) { throw new Error('An image upload failed.'); }
@@ -586,7 +639,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
                   uploads.then(function () {
                     window.close();
                     me.refreshData();
-                    Api.toast('Maintenance record saved.');
+                    Api.toast(isEditing ? 'Maintenance record updated.' : 'Maintenance record saved.');
                   }).catch(function (error) {
                     window.close();
                     me.refreshData();
@@ -608,9 +661,10 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     });
     form.autoTargetDate = false;
     form.autoTargetOdo = false;
+    form.loadingMaintenanceRecord = false;
     form.maintenanceStep = 0;
     window = Ext.create('Ext.window.Window', {
-      title: 'Add maintenance record',
+      title: isEditing ? 'Edit maintenance record' : 'Add maintenance record',
       modal: true,
       width: Math.min(800, Ext.Element.getViewportWidth() - 32),
       height: Math.min(760, Ext.Element.getViewportHeight() - 32),
@@ -618,6 +672,20 @@ Ext.define('LivePersonalTool.view.Vehicle', {
       items: [form]
     });
     window.show();
+    if (existingRecord) {
+      form.loadingMaintenanceRecord = true;
+      form.getForm().getFields().each(function (field) {
+        var fieldName = field.getName();
+        if (!fieldName || !Object.prototype.hasOwnProperty.call(existingRecord, fieldName)) { return; }
+        field.setValue(existingRecord[fieldName]);
+      });
+      partsStore.loadData(existingRecord.spareParts || []);
+      feesStore.loadData(existingRecord.serviceFees || []);
+      documentsStore.loadData((existingRecord.images || []).map(function (image) {
+        return { id: image.id, name: image.originalName, size: image.byteSize, filePath: image.filePath };
+      }));
+      form.loadingMaintenanceRecord = false;
+    }
     updateCostSummary();
   },
 

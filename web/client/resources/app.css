@@ -1,4 +1,13 @@
+:root {
+  --lpt-card-radius: 8px;
+  --lpt-control-radius: 6px;
+  --lpt-card-border: #e3e9ed;
+}
+
 html, body { height: 100%; margin: 0; background: #f3f6f8; }
+.x-form-trigger-wrap-default.x-form-trigger-wrap-focus { border-color: #009688 !important; }
+.lpt-maintenance-actions .x-action-col-icon { margin: 0 4px; padding: 5px 7px; cursor: pointer; }
+.lpt-nav .x-btn { border-radius: var(--lpt-control-radius); }
 .lpt-nav .x-btn,
 .lpt-nav .x-btn-inner { text-align: left; }
 .lpt-nav .x-btn-text.x-btn-icon-left > .x-btn-icon-el { margin-right: 10px; }
@@ -8,8 +17,14 @@ html, body { height: 100%; margin: 0; background: #f3f6f8; }
 .lpt-content { padding: 0 18px 18px; background: #f3f6f8; overflow-x: hidden; }
 .lpt-page-title { font-size: 22px; font-weight: 600; color: #23384a; }
 .lpt-subtitle { color: #718393; }
-.lpt-card { border: 1px solid #e4eaee; border-radius: 8px; }
-.lpt-stat { padding: 16px; }
+.lpt-card {
+  overflow: hidden;
+  border: 1px solid var(--lpt-card-border);
+  border-radius: var(--lpt-card-radius);
+  background: #fff;
+}
+.lpt-card > .x-panel-body { border: 0; background: transparent; }
+.lpt-stat { padding: 0; }
 .lpt-stat-label { font-size: 11px; color: #718393; text-transform: uppercase; }
 .lpt-stat-value { padding-top: 8px; font-size: 24px; font-weight: 600; color: #20394e; }
 .lpt-stat-meta { padding-top: 5px; font-size: 12px; color: #8797a4; }

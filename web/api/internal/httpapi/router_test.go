@@ -177,6 +177,64 @@ func TestMaintenanceTargetsAndTotals(t *testing.T) {
 	}
 }
 
+func TestMaintenanceCanBeReadUpdatedAndDeleted(t *testing.T) {
+	router := testRouter(t)
+	vehicle := perform(router, http.MethodPost, "/api/v1/vehicles", map[string]any{
+		"name": "Edit test car", "licensePlate": "EDIT-1", "vehicleType": "car",
+	})
+	category := perform(router, http.MethodPost, "/api/v1/maintenance-categories", map[string]any{"name": "Edit test category"})
+	if vehicle.Code != http.StatusCreated || category.Code != http.StatusCreated {
+		t.Fatalf("create vehicle/category status = %d/%d", vehicle.Code, category.Code)
+	}
+	vehicleID := responseJSON(t, vehicle)["id"].(string)
+	categoryID := responseJSON(t, category)["id"].(string)
+	created := perform(router, http.MethodPost, "/api/v1/maintenance", map[string]any{
+		"vehicleId": vehicleID, "categoryId": categoryID, "name": "Initial service",
+		"performedOn": "2026-01-02", "odometerKm": 1000, "targetDate": "2026-07-02",
+		"targetOdometerKm": 6000, "notes": "Before edit",
+		"spareParts":  []any{map[string]any{"name": "Old part", "quantity": 1, "unitPriceIdr": 10000}},
+		"serviceFees": []any{map[string]any{"name": "Old labor", "priceIdr": 5000}},
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create maintenance status = %d, body = %s", created.Code, created.Body.String())
+	}
+	maintenanceID := responseJSON(t, created)["id"].(string)
+
+	details := perform(router, http.MethodGet, "/api/v1/maintenance/"+maintenanceID, nil)
+	if details.Code != http.StatusOK {
+		t.Fatalf("get maintenance status = %d, body = %s", details.Code, details.Body.String())
+	}
+	detail := responseJSON(t, details)
+	if detail["notes"] != "Before edit" || len(detail["spareParts"].([]any)) != 1 || len(detail["serviceFees"].([]any)) != 1 {
+		t.Fatalf("maintenance details = %+v, want notes and both cost lists", detail)
+	}
+
+	updated := perform(router, http.MethodPut, "/api/v1/maintenance/"+maintenanceID, map[string]any{
+		"vehicleId": vehicleID, "categoryId": categoryID, "name": "Updated service",
+		"performedOn": "2026-02-03", "odometerKm": 2000, "targetDate": "2026-08-03",
+		"targetOdometerKm": 7000, "notes": "After edit",
+		"spareParts":  []any{map[string]any{"name": "New part", "quantity": 2, "unitPriceIdr": 12000}},
+		"serviceFees": []any{}, "existingImageIds": []string{},
+	})
+	if updated.Code != http.StatusNoContent {
+		t.Fatalf("update maintenance status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	details = perform(router, http.MethodGet, "/api/v1/maintenance/"+maintenanceID, nil)
+	detail = responseJSON(t, details)
+	if detail["name"] != "Updated service" || detail["notes"] != "After edit" ||
+		len(detail["spareParts"].([]any)) != 1 || len(detail["serviceFees"].([]any)) != 0 {
+		t.Fatalf("updated maintenance details = %+v", detail)
+	}
+
+	deleted := perform(router, http.MethodDelete, "/api/v1/maintenance/"+maintenanceID, nil)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete maintenance status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	if missing := perform(router, http.MethodGet, "/api/v1/maintenance/"+maintenanceID, nil); missing.Code != http.StatusNotFound {
+		t.Fatalf("get deleted maintenance status = %d, want 404", missing.Code)
+	}
+}
+
 func TestMaintenanceListingPaginationAndMultipleFilters(t *testing.T) {
 	router := testRouter(t)
 	createVehicle := func(name, plate string) string {

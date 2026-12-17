@@ -25,6 +25,9 @@ func (s *Server) registerVehicleRoutes(api *gin.RouterGroup) {
 	api.GET("/maintenance/dashboard", s.maintenanceDashboard)
 	api.GET("/maintenance", s.listMaintenance)
 	api.POST("/maintenance", s.createMaintenance)
+	api.GET("/maintenance/:id", s.getMaintenance)
+	api.PUT("/maintenance/:id", s.updateMaintenance)
+	api.DELETE("/maintenance/:id", s.deleteMaintenance)
 	api.GET("/maintenance/:id/images", s.listMaintenanceImages)
 	api.POST("/maintenance/:id/images", s.uploadMaintenanceImage)
 }
@@ -512,6 +515,46 @@ func (s *Server) listMaintenance(c *gin.Context) {
 	c.JSON(http.StatusOK, results)
 }
 
+func (s *Server) getMaintenance(c *gin.Context) {
+	var id, performedOn, vehicleID, categoryID, name, notes string
+	var odometer, targetOdometer sql.NullInt64
+	var targetDate sql.NullString
+	err := s.DB.QueryRowContext(c, `SELECT id,vehicle_id,category_id,maintenance_name,performed_on,
+		odometer_km,target_date,target_odometer_km,notes
+		FROM maintenance_records WHERE id=? AND is_deleted=0`, c.Param("id")).Scan(
+		&id, &vehicleID, &categoryID, &name, &performedOn, &odometer, &targetDate, &targetOdometer, &notes)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			writeError(c, http.StatusNotFound, "maintenance record not found")
+		} else {
+			serverError(c, err)
+		}
+		return
+	}
+
+	spareParts, err := s.maintenanceCostLines(c, id, true)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	serviceFees, err := s.maintenanceCostLines(c, id, false)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	images, err := s.maintenanceImageRows(c, id)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"id": id, "vehicleId": vehicleID, "categoryId": categoryID, "name": name,
+		"performedOn": performedOn, "odometerKm": nullInt(odometer), "targetDate": nullString(targetDate),
+		"targetOdometerKm": nullInt(targetOdometer), "notes": notes,
+		"spareParts": spareParts, "serviceFees": serviceFees, "images": images,
+	})
+}
+
 func appendIDFilter(query string, args []any, column string, ids []string) (string, []any) {
 	filteredIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
@@ -662,6 +705,183 @@ func (s *Server) createMaintenance(c *gin.Context) {
 	c.JSON(http.StatusCreated, gin.H{"id": id, "targetDate": targetDate, "targetOdometerKm": targetOdometer})
 }
 
+func (s *Server) updateMaintenance(c *gin.Context) {
+	var input struct {
+		VehicleID        string          `json:"vehicleId"`
+		CategoryID       string          `json:"categoryId"`
+		Name             string          `json:"name"`
+		PerformedOn      string          `json:"performedOn"`
+		OdometerKM       *int64          `json:"odometerKm"`
+		TargetDate       *string         `json:"targetDate"`
+		TargetOdometerKM *int64          `json:"targetOdometerKm"`
+		Notes            string          `json:"notes"`
+		SpareParts       []costLineInput `json:"spareParts"`
+		ServiceFees      []costLineInput `json:"serviceFees"`
+		ExistingImageIDs []string        `json:"existingImageIds"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" || input.VehicleID == "" || input.CategoryID == "" {
+		writeError(c, http.StatusBadRequest, "vehicle, category, and maintenance name are required")
+		return
+	}
+	if err := validateDate(input.PerformedOn); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.OdometerKM != nil && *input.OdometerKM < 0 {
+		writeError(c, http.StatusBadRequest, "odometer cannot be negative")
+		return
+	}
+	if input.TargetOdometerKM != nil && *input.TargetOdometerKM < 0 {
+		writeError(c, http.StatusBadRequest, "target odometer cannot be negative")
+		return
+	}
+	var targetDate any
+	if input.TargetDate != nil && strings.TrimSpace(*input.TargetDate) != "" {
+		value := strings.TrimSpace(*input.TargetDate)
+		if err := validateDate(value); err != nil {
+			writeError(c, http.StatusBadRequest, "target date: "+err.Error())
+			return
+		}
+		targetDate = value
+	}
+	for _, line := range input.SpareParts {
+		if strings.TrimSpace(line.Name) == "" || line.Quantity <= 0 || line.UnitPriceIDR < 0 {
+			writeError(c, http.StatusBadRequest, "each spare part needs a name, positive quantity, and non-negative unit price")
+			return
+		}
+	}
+	for _, line := range input.ServiceFees {
+		if strings.TrimSpace(line.Name) == "" || line.PriceIDR < 0 {
+			writeError(c, http.StatusBadRequest, "each service fee needs a name and non-negative price")
+			return
+		}
+	}
+
+	tx, err := s.DB.BeginTx(c, nil)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer tx.Rollback()
+	now := database.Timestamp()
+	result, err := tx.ExecContext(c, `UPDATE maintenance_records
+		SET vehicle_id=?,category_id=?,maintenance_name=?,performed_on=?,odometer_km=?,target_date=?,
+		target_odometer_km=?,notes=?,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		input.VehicleID, input.CategoryID, input.Name, input.PerformedOn, input.OdometerKM,
+		targetDate, input.TargetOdometerKM, strings.TrimSpace(input.Notes), now, clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if updated == 0 {
+		writeError(c, http.StatusNotFound, "maintenance record not found")
+		return
+	}
+
+	for _, table := range []string{"maintenance_spare_parts", "maintenance_service_fees"} {
+		if _, err := tx.ExecContext(c, `UPDATE `+table+`
+			SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+			WHERE maintenance_id=? AND is_deleted=0`, now, clientID(c), c.Param("id")); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	imageDeleteQuery := `UPDATE maintenance_images
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE maintenance_id=? AND is_deleted=0`
+	imageDeleteArgs := []any{now, clientID(c), c.Param("id")}
+	if len(input.ExistingImageIDs) > 0 {
+		imageDeleteQuery += ` AND id NOT IN (` + strings.TrimSuffix(strings.Repeat("?,", len(input.ExistingImageIDs)), ",") + `)`
+		for _, id := range input.ExistingImageIDs {
+			imageDeleteArgs = append(imageDeleteArgs, id)
+		}
+	}
+	if _, err := tx.ExecContext(c, imageDeleteQuery, imageDeleteArgs...); err != nil {
+		serverError(c, err)
+		return
+	}
+	for _, line := range input.SpareParts {
+		lineID, err := newID()
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		if _, err := tx.ExecContext(c, `INSERT INTO maintenance_spare_parts(id,maintenance_id,name,quantity,
+			unit_price_idr,updated_at,last_modified_by) VALUES(?,?,?,?,?,?,?)`,
+			lineID, c.Param("id"), strings.TrimSpace(line.Name), line.Quantity, line.UnitPriceIDR, now, clientID(c)); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	for _, line := range input.ServiceFees {
+		lineID, err := newID()
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		if _, err := tx.ExecContext(c, `INSERT INTO maintenance_service_fees(id,maintenance_id,name,price_idr,
+			updated_at,last_modified_by) VALUES(?,?,?,?,?,?)`,
+			lineID, c.Param("id"), strings.TrimSpace(line.Name), line.PriceIDR, now, clientID(c)); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (s *Server) deleteMaintenance(c *gin.Context) {
+	tx, err := s.DB.BeginTx(c, nil)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	defer tx.Rollback()
+	now := database.Timestamp()
+	result, err := tx.ExecContext(c, `UPDATE maintenance_records
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`, now, clientID(c), c.Param("id"))
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if deleted == 0 {
+		writeError(c, http.StatusNotFound, "maintenance record not found")
+		return
+	}
+	for _, table := range []string{"maintenance_spare_parts", "maintenance_service_fees", "maintenance_images"} {
+		if _, err := tx.ExecContext(c, `UPDATE `+table+`
+			SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+			WHERE maintenance_id=? AND is_deleted=0`, now, clientID(c), c.Param("id")); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		serverError(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
 func (s *Server) uploadMaintenanceImage(c *gin.Context) {
 	var exists int
 	if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) FROM maintenance_records WHERE id=? AND is_deleted=0`, c.Param("id")).Scan(&exists); err != nil {
@@ -723,6 +943,64 @@ func (s *Server) listMaintenanceImages(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, results)
+}
+
+func (s *Server) maintenanceCostLines(c *gin.Context, maintenanceID string, spareParts bool) ([]gin.H, error) {
+	query := `SELECT name,price_idr FROM maintenance_service_fees
+		WHERE maintenance_id=? AND is_deleted=0 ORDER BY updated_at,id`
+	if spareParts {
+		query = `SELECT name,quantity,unit_price_idr FROM maintenance_spare_parts
+			WHERE maintenance_id=? AND is_deleted=0 ORDER BY updated_at,id`
+	}
+	rows, err := s.DB.QueryContext(c, query, maintenanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := make([]gin.H, 0)
+	for rows.Next() {
+		var name string
+		if spareParts {
+			var quantity float64
+			var unitPrice int64
+			if err := rows.Scan(&name, &quantity, &unitPrice); err != nil {
+				return nil, err
+			}
+			results = append(results, gin.H{"name": name, "quantity": quantity, "unitPriceIdr": unitPrice})
+			continue
+		}
+		var price int64
+		if err := rows.Scan(&name, &price); err != nil {
+			return nil, err
+		}
+		results = append(results, gin.H{"name": name, "priceIdr": price})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+func (s *Server) maintenanceImageRows(c *gin.Context, maintenanceID string) ([]gin.H, error) {
+	rows, err := s.DB.QueryContext(c, `SELECT id,file_path,original_name,mime_type,byte_size,sha256
+		FROM maintenance_images WHERE maintenance_id=? AND is_deleted=0 ORDER BY updated_at,id`, maintenanceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	results := make([]gin.H, 0)
+	for rows.Next() {
+		var id, path, name, mimeType, hash string
+		var size int64
+		if err := rows.Scan(&id, &path, &name, &mimeType, &size, &hash); err != nil {
+			return nil, err
+		}
+		results = append(results, gin.H{"id": id, "filePath": path, "originalName": name, "mimeType": mimeType, "byteSize": size, "sha256": hash})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return results, nil
 }
 
 func nullInt(value sql.NullInt64) any {
