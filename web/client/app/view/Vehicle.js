@@ -42,7 +42,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
       margin: '10 0 0 0',
       padding: '4 0 14 15',
       items: [
-        { xtype: 'component', html: '<div class="lpt-page-title">Vehicle Maintenance</div><div class="lpt-subtitle">Track service schedules, documentation and costs.</div>' },
+        { xtype: 'component', html: '<div class="lpt-subtitle">Track service schedules, documentation and costs.</div>' },
         {
           xtype: 'toolbar',
           width: '100%',
@@ -57,7 +57,7 @@ Ext.define('LivePersonalTool.view.Vehicle', {
     }, {
       xtype: 'container',
       layout: { type: 'column' },
-      defaults: { xtype: 'panel', cls: 'lpt-card lpt-stat', columnWidth: 0.5, height: 118, margin: '0 10 12 0', bodyPadding: 10 },
+      defaults: { xtype: 'panel', cls: 'lpt-card lpt-stat', columnWidth: 1 / 3, height: 118, margin: '0 10 12 0', bodyPadding: 10 },
       items: [
         { itemId: 'vehicleCount', html: me.statHTML('Total vehicles', '0', 'All vehicles') },
         { itemId: 'monthCost', html: me.statHTML('This month', Api.idr(0), 'All vehicles') },

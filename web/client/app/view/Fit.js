@@ -15,7 +15,7 @@ Ext.define('LivePersonalTool.view.Fit', {
       margin: '10 0 0 0',
       padding: '4 0 14 15',
       items: [
-        { xtype: 'component', html: '<div class="lpt-page-title">Fit Track</div><div class="lpt-subtitle">Track your measurements and activities over time.</div>' },
+        { xtype: 'component', html: '<div class="lpt-subtitle">Track your measurements and activities over time.</div>' },
         {
           xtype: 'toolbar',
           width: '100%',

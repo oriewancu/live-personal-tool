@@ -12,7 +12,7 @@ Ext.define('LivePersonalTool.view.Backup', {
       xtype: 'container',
       margin: '10 0 0 0',
       padding: '4 0 14 15',
-      items: [{ xtype: 'component', html: '<div class="lpt-page-title">Local Backup & Restore</div><div class="lpt-subtitle">Export or restore your SQLite data and uploaded images.</div>' }]
+      items: [{ xtype: 'component', html: '<div class="lpt-subtitle">Export or restore your SQLite data and uploaded images.</div>' }]
     }, {
       xtype: 'panel',
       cls: 'lpt-card',

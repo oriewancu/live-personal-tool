@@ -23,7 +23,7 @@ Ext.define('LivePersonalTool.view.Main', {
         { xtype: 'tbfill' },
         {
           text: 'Google Drive Sync',
-          iconCls: 'x-fa fa-refresh',
+          iconCls: 'x-fa fa-sync',
           handler: function () { me.setPage('sync'); }
         },
         {
@@ -35,7 +35,7 @@ Ext.define('LivePersonalTool.view.Main', {
     }, {
       region: 'west',
       itemId: 'navigation',
-      width: 250,
+      width: 280,
       split: false,
       collapsible: true,
       collapsed: Ext.Element.getViewportWidth() <= 720,
@@ -43,6 +43,7 @@ Ext.define('LivePersonalTool.view.Main', {
       cls: 'lpt-nav',
       items: [{
         xtype: 'container',
+        itemId: 'navigationButtons',
         padding: 10,
         defaults: {
           xtype: 'button',
@@ -52,6 +53,7 @@ Ext.define('LivePersonalTool.view.Main', {
           scale: 'medium',
           toggleGroup: 'lpt-nav',
           enableToggle: true,
+          allowDepress: false,
           iconAlign: 'left',
           textAlign: 'left',
           handler: function (button) { me.setPage(button.pageKey); }
@@ -63,7 +65,7 @@ Ext.define('LivePersonalTool.view.Main', {
           { text: 'Credit Loan Monitor', iconCls: 'x-fa fa-credit-card', pageKey: 'loan' },
           { text: 'Profile Settings', iconCls: 'x-fa fa-user', pageKey: 'profile' },
           { text: 'Backup & Restore', iconCls: 'x-fa fa-database', pageKey: 'backup' },
-          { text: 'Sync & Conflicts', iconCls: 'x-fa fa-refresh', pageKey: 'sync' }
+          { text: 'Sync & Conflicts', iconCls: 'x-fa fa-sync', pageKey: 'sync' }
         ]
       }]
     }, {
@@ -90,6 +92,9 @@ Ext.define('LivePersonalTool.view.Main', {
     var host = this.down('#pageHost');
     var page = host.down('#' + key);
     if (page) {
+      this.down('#navigationButtons').items.each(function (button) {
+        button.setPressed(button.pageKey === key);
+      });
       host.setActiveItem(page);
       if (page.refreshData) {
         page.refreshData();

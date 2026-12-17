@@ -31,7 +31,7 @@ Ext.define('LivePersonalTool.view.Sync', {
       margin: '10 0 0 0',
       padding: '4 0 14 15',
       items: [
-        { xtype: 'component', flex: 1, html: '<div class="lpt-page-title">Google Drive Sync</div><div class="lpt-subtitle">Sync local changes, review conflicts, and preserve offline data.</div>' },
+        { xtype: 'component', flex: 1, html: '<div class="lpt-subtitle">Sync local changes, review conflicts, and preserve offline data.</div>' },
         { xtype: 'button', text: 'Connect Google Drive', itemId: 'connectButton', handler: function () { me.connect(); } },
         { xtype: 'button', text: 'Sync now', margin: '0 0 0 8', handler: function () { me.runSync(); } }
       ]

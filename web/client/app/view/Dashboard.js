@@ -13,7 +13,7 @@ Ext.define('LivePersonalTool.view.Dashboard', {
       margin: '10 0 0 0',
       padding: '4 0 14 15',
       items: [
-        { xtype: 'component', html: '<div class="lpt-page-title">Your personal overview</div><div class="lpt-subtitle">A summary of health, vehicle costs and loan balances.</div>' }
+        { xtype: 'component', html: '<div class="lpt-subtitle">A summary of health, vehicle costs and loan balances.</div>' }
       ]
     }, {
       xtype: 'container',
