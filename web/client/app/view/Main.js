@@ -17,11 +17,10 @@ Ext.define('LivePersonalTool.view.Main', {
       region: 'north',
       xtype: 'toolbar',
       height: 58,
-      cls: 'lpt-header',
       items: [
-        { xtype: 'component', html: '<b>Live Personal Tool</b>', width: 230 },
+        { xtype: 'image', src: '/resources/icon.png', width: 40 },
+        { xtype: 'component', html: '<b>Live Personal Tool</b>', width: 230, style: 'font-size: 18px; line-height: 40px; color: #23384a;' },
         { xtype: 'tbfill' },
-        { xtype: 'component', itemId: 'syncSummary', html: 'Local data ready', cls: 'lpt-sync-summary' },
         {
           text: 'Google Drive Sync',
           iconCls: 'x-fa fa-refresh',
@@ -36,7 +35,7 @@ Ext.define('LivePersonalTool.view.Main', {
     }, {
       region: 'west',
       itemId: 'navigation',
-      width: 225,
+      width: 250,
       split: false,
       collapsible: true,
       collapsed: Ext.Element.getViewportWidth() <= 720,
