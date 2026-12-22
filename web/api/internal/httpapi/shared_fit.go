@@ -478,12 +478,56 @@ func (s *Server) deleteActivity(c *gin.Context) {
 }
 
 func (s *Server) listActivityLogs(c *gin.Context) {
-	rows, err := s.DB.QueryContext(c, `
-		SELECT l.id, l.performed_on, a.id, a.name, l.duration_minutes, l.distance_km,
-			l.calories, l.perceived_effort, l.notes
-		FROM activity_logs l JOIN activities a ON a.id=l.activity_id
-		WHERE l.is_deleted=0 AND a.is_deleted=0
-		ORDER BY l.performed_on DESC LIMIT 200`)
+	start, limit, paginated, ok := masterPagination(c)
+	if !ok {
+		return
+	}
+	fromQuery := `FROM activity_logs l JOIN activities a ON a.id=l.activity_id
+		WHERE l.is_deleted=0 AND a.is_deleted=0`
+	args := make([]any, 0, 3)
+	if activityID := strings.TrimSpace(c.Query("activityId")); activityID != "" {
+		fromQuery += ` AND l.activity_id=?`
+		args = append(args, activityID)
+	}
+	fromDate, toDate := c.Query("from"), c.Query("to")
+	if fromDate != "" {
+		if err := validateDate(fromDate); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		fromQuery += ` AND l.performed_on>=?`
+		args = append(args, fromDate)
+	}
+	if toDate != "" {
+		if err := validateDate(toDate); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		fromQuery += ` AND l.performed_on<=?`
+		args = append(args, toDate)
+	}
+	if fromDate != "" && toDate != "" && fromDate > toDate {
+		writeError(c, http.StatusBadRequest, "from date must not be after to date")
+		return
+	}
+	total := 0
+	if paginated {
+		if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) `+fromQuery, args...).Scan(&total); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	query := `SELECT l.id, l.performed_on, a.id, a.name, l.duration_minutes, l.distance_km,
+		l.calories, l.perceived_effort, l.notes ` + fromQuery +
+		` ORDER BY l.performed_on DESC,l.updated_at DESC,l.id DESC`
+	queryArgs := append([]any(nil), args...)
+	if paginated {
+		query += ` LIMIT ? OFFSET ?`
+		queryArgs = append(queryArgs, limit, start)
+	} else {
+		query += ` LIMIT 200`
+	}
+	rows, err := s.DB.QueryContext(c, query, queryArgs...)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -506,6 +550,10 @@ func (s *Server) listActivityLogs(c *gin.Context) {
 	}
 	if err := rows.Err(); err != nil {
 		serverError(c, err)
+		return
+	}
+	if paginated {
+		c.JSON(http.StatusOK, gin.H{"data": results, "total": total})
 		return
 	}
 	c.JSON(http.StatusOK, results)

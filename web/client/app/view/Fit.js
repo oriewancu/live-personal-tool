@@ -8,6 +8,31 @@ Ext.define('LivePersonalTool.view.Fit', {
 
   initComponent: function () {
     var me = this;
+
+    var activityStore = Ext.create('Ext.data.Store', {
+      fields: ['id', 'performedOn', 'activityName', 'durationMinutes', 'distanceKm', 'calories', 'perceivedEffort', 'notes'],
+      pageSize: 10,
+      autoLoad: true,
+      proxy: {
+        type: 'ajax',
+        url: '/api/v1/fit/activity-logs',
+        headers: { 'X-Client-ID': Api.getClientID() },
+        reader: { type: 'json', rootProperty: 'data', totalProperty: 'total' },
+        listeners: {
+          exception: function (proxy, response) {
+            var message = 'Could not load activity logs.';
+            try {
+              message = Ext.decode(response.responseText).error || message;
+            } catch (error) {
+              // Keep the generic message for non-JSON network failures.
+            }
+            Ext.Msg.alert('Load failed', Ext.String.htmlEncode(message));
+          }
+        }
+      }
+    });
+    var activityFilterStore = Api.store('/fit/activities', ['id', 'name']);
+
     me.items = [{
       xtype: 'container',
       width: '100%',
@@ -85,7 +110,23 @@ Ext.define('LivePersonalTool.view.Fit', {
         xtype: 'grid',
         itemId: 'activityGrid',
         minHeight: 280,
-        store: Api.store('/fit/activity-logs', ['id', 'performedOn', 'activityName', 'durationMinutes', 'distanceKm', 'calories', 'perceivedEffort', 'notes']),
+        store: activityStore,
+        tbar: [
+          {
+            xtype: 'combobox', itemId: 'activityFilter', editable: false,
+            store: activityFilterStore, displayField: 'name', valueField: 'id',
+            listeners: { change: function () { me.filterActivityLogs(); }, scope: me },
+            queryMode: 'local', emptyText: 'All activities'
+          },
+          { xtype: 'datefield', emptyText: 'From', itemId: 'activityFrom', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function () { me.filterActivityLogs(); }, scope: me } },
+          { xtype: 'datefield', emptyText: 'To', itemId: 'activityTo', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function () { me.filterActivityLogs(); }, scope: me } },
+          { text: 'Clear Filters', handler: function () {
+            me.down('#activityFilter').clearValue();
+            me.down('#activityFrom').reset();
+            me.down('#activityTo').reset();
+            me.filterActivityLogs();
+          } }
+        ],
         columns: [
           { text: 'Date', dataIndex: 'performedOn', width: 110 },
           { text: 'Activity', dataIndex: 'activityName', flex: 1 },
@@ -126,7 +167,13 @@ Ext.define('LivePersonalTool.view.Fit', {
               }
             }]
           }
-        ]
+        ],
+        dockedItems: [{
+          xtype: 'pagingtoolbar',
+          store: activityStore,
+          dock: 'bottom',
+          displayInfo: true
+        }]
       }]
     }];
     me.callParent();
@@ -155,6 +202,23 @@ Ext.define('LivePersonalTool.view.Fit', {
     });
     me.down('#activityGrid').getStore().load();
     me.loadChart();
+  },
+
+  filterActivityLogs: function () {
+    var me = this;
+    var fromField = me.down('#activityFrom');
+    var toField = me.down('#activityTo');
+    var from = fromField.getValue();
+    var to = toField.getValue();
+    if (from && to && from > to) {
+      Ext.Msg.alert('Invalid date range', 'The start date must not be after the end date.');
+      return;
+    }
+    var proxy = me.down('#activityGrid').getStore().getProxy();
+    proxy.setExtraParam('activityId', me.down('#activityFilter').getValue() || '');
+    proxy.setExtraParam('from', from ? fromField.getSubmitValue() : '');
+    proxy.setExtraParam('to', to ? toField.getSubmitValue() : '');
+    me.down('#activityGrid').getStore().loadPage(1);
   },
 
   loadChart: function () {

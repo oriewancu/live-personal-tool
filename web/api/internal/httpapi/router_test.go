@@ -192,6 +192,65 @@ func TestActivityLogCanBeUpdatedAndDeleted(t *testing.T) {
 	}
 }
 
+func TestActivityLogsCanBeFilteredAndPaginated(t *testing.T) {
+	router := testRouter(t)
+	activityA := perform(router, http.MethodPost, "/api/v1/fit/activities", map[string]any{
+		"name": "Walking " + time.Now().UTC().Format("20060102150405.000000000"),
+	})
+	if activityA.Code != http.StatusCreated {
+		t.Fatalf("create first activity status = %d, body = %s", activityA.Code, activityA.Body.String())
+	}
+	activityAID := responseJSON(t, activityA)["id"].(string)
+	activityB := perform(router, http.MethodPost, "/api/v1/fit/activities", map[string]any{
+		"name": "Cycling " + time.Now().UTC().Format("20060102150405.000000000"),
+	})
+	if activityB.Code != http.StatusCreated {
+		t.Fatalf("create second activity status = %d, body = %s", activityB.Code, activityB.Body.String())
+	}
+	activityBID := responseJSON(t, activityB)["id"].(string)
+
+	for _, input := range []map[string]any{
+		{"activityId": activityAID, "performedOn": "2026-03-02", "durationMinutes": 20},
+		{"activityId": activityAID, "performedOn": "2026-04-03", "durationMinutes": 30},
+		{"activityId": activityBID, "performedOn": "2026-04-04", "durationMinutes": 40},
+	} {
+		created := perform(router, http.MethodPost, "/api/v1/fit/activity-logs", input)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create activity log status = %d, body = %s", created.Code, created.Body.String())
+		}
+	}
+
+	query := "/api/v1/fit/activity-logs?activityId=" + activityAID +
+		"&from=2026-03-01&to=2026-04-30&start=0&limit=1"
+	first := perform(router, http.MethodGet, query, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first activity log page status = %d, body = %s", first.Code, first.Body.String())
+	}
+	firstResult := responseJSON(t, first)
+	if firstResult["total"] != float64(2) {
+		t.Fatalf("filtered activity log total = %v, want 2", firstResult["total"])
+	}
+	firstPage := firstResult["data"].([]any)
+	if len(firstPage) != 1 || firstPage[0].(map[string]any)["performedOn"] != "2026-04-03" {
+		t.Fatalf("first activity log page = %+v, want only 2026-04-03", firstPage)
+	}
+
+	second := perform(router, http.MethodGet, strings.Replace(query, "start=0", "start=1", 1), nil)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second activity log page status = %d, body = %s", second.Code, second.Body.String())
+	}
+	secondResult := responseJSON(t, second)
+	secondPage := secondResult["data"].([]any)
+	if secondResult["total"] != float64(2) || len(secondPage) != 1 ||
+		secondPage[0].(map[string]any)["performedOn"] != "2026-03-02" {
+		t.Fatalf("second activity log page = %+v, want 2026-03-02 with total 2", secondResult)
+	}
+
+	if invalid := perform(router, http.MethodGet, "/api/v1/fit/activity-logs?from=2026-04-30&to=2026-03-01", nil); invalid.Code != http.StatusBadRequest {
+		t.Fatalf("reversed activity log date range status = %d, want 400", invalid.Code)
+	}
+}
+
 func TestActivityMasterCRUDAndPaging(t *testing.T) {
 	router := testRouter(t)
 	uniqueName := "Activity " + time.Now().UTC().Format("20060102150405.000000000")
