@@ -114,6 +114,8 @@ func (s *Server) registerFitRoutes(api *gin.RouterGroup) {
 	fit.GET("/dashboard", s.fitDashboard)
 	fit.GET("/measurements", s.listMeasurements)
 	fit.POST("/measurements", s.createMeasurement)
+	fit.PUT("/measurements/:id", s.updateMeasurement)
+	fit.DELETE("/measurements/:id", s.deleteMeasurement)
 	fit.GET("/chart", s.fitChart)
 	fit.GET("/activities", s.listActivities)
 	fit.POST("/activities", s.createActivity)
@@ -139,10 +141,49 @@ type measurement struct {
 }
 
 func (s *Server) listMeasurements(c *gin.Context) {
-	rows, err := s.DB.QueryContext(c, `
-		SELECT id, measured_on, kind, weight_kg, height_cm, waist_cm, neck_cm,
-			resting_heart_rate_bpm, notes
-		FROM fit_measurements WHERE is_deleted=0 ORDER BY measured_on DESC, updated_at DESC`)
+	start, limit, paginated, ok := masterPagination(c)
+	if !ok {
+		return
+	}
+	paginated = paginated || c.Query("paginate") == "true" || c.Query("paginate") == "1"
+	fromQuery := `FROM fit_measurements WHERE is_deleted=0`
+	args := make([]any, 0, 4)
+	fromDate, toDate := c.Query("from"), c.Query("to")
+	if fromDate != "" {
+		if err := validateDate(fromDate); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		fromQuery += ` AND measured_on>=?`
+		args = append(args, fromDate)
+	}
+	if toDate != "" {
+		if err := validateDate(toDate); err != nil {
+			writeError(c, http.StatusBadRequest, err.Error())
+			return
+		}
+		fromQuery += ` AND measured_on<=?`
+		args = append(args, toDate)
+	}
+	if fromDate != "" && toDate != "" && fromDate > toDate {
+		writeError(c, http.StatusBadRequest, "from date must not be after to date")
+		return
+	}
+	total := 0
+	if paginated {
+		if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) `+fromQuery, args...).Scan(&total); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	query := `SELECT id, measured_on, kind, weight_kg, height_cm, waist_cm, neck_cm,
+		resting_heart_rate_bpm, notes ` + fromQuery + ` ORDER BY measured_on DESC, updated_at DESC, id DESC`
+	queryArgs := append([]any(nil), args...)
+	if paginated {
+		query += ` LIMIT ? OFFSET ?`
+		queryArgs = append(queryArgs, limit, start)
+	}
+	rows, err := s.DB.QueryContext(c, query, queryArgs...)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -161,6 +202,10 @@ func (s *Server) listMeasurements(c *gin.Context) {
 	}
 	if err := rows.Err(); err != nil {
 		serverError(c, err)
+		return
+	}
+	if paginated {
+		c.JSON(http.StatusOK, gin.H{"data": results, "total": total})
 		return
 	}
 	c.JSON(http.StatusOK, results)
@@ -229,6 +274,116 @@ func (s *Server) createMeasurement(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"id": id, "bmi": bmi(input.WeightKG, input.HeightCM)})
+}
+
+func (s *Server) updateMeasurement(c *gin.Context) {
+	var input struct {
+		MeasuredOn          string   `json:"measuredOn"`
+		Kind                string   `json:"kind"`
+		WeightKG            float64  `json:"weightKg"`
+		HeightCM            float64  `json:"heightCm"`
+		WaistCM             *float64 `json:"waistCm"`
+		NeckCM              *float64 `json:"neckCm"`
+		RestingHeartRateBPM *int     `json:"restingHeartRateBpm"`
+		Notes               string   `json:"notes"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	if err := validateDate(input.MeasuredOn); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.Kind != "initial" && input.Kind != "progress" {
+		writeError(c, http.StatusBadRequest, "kind must be initial or progress")
+		return
+	}
+	if input.WeightKG <= 0 || input.HeightCM <= 0 {
+		writeError(c, http.StatusBadRequest, "weight and height must be positive")
+		return
+	}
+	var existingKind string
+	err := s.DB.QueryRowContext(c, `
+		SELECT kind FROM fit_measurements WHERE id=? AND is_deleted=0`, c.Param("id")).Scan(&existingKind)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(c, http.StatusNotFound, "measurement not found")
+		return
+	}
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	var initialCount int
+	if err := s.DB.QueryRowContext(c, `
+		SELECT COUNT(*) FROM fit_measurements
+		WHERE kind='initial' AND is_deleted=0 AND id<>?`, c.Param("id")).Scan(&initialCount); err != nil {
+		serverError(c, err)
+		return
+	}
+	if input.Kind == "initial" && initialCount > 0 {
+		writeError(c, http.StatusConflict, "initial setup already exists")
+		return
+	}
+	if input.Kind == "progress" && initialCount == 0 {
+		writeError(c, http.StatusConflict, "complete the initial setup before adding progress")
+		return
+	}
+	result, err := s.DB.ExecContext(c, `
+		UPDATE fit_measurements
+		SET measured_on=?,kind=?,weight_kg=?,height_cm=?,waist_cm=?,neck_cm=?,
+			resting_heart_rate_bpm=?,notes=?,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		input.MeasuredOn, input.Kind, input.WeightKG, input.HeightCM, input.WaistCM,
+		input.NeckCM, input.RestingHeartRateBPM, strings.TrimSpace(input.Notes),
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if updated, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+	} else if updated == 0 {
+		writeError(c, http.StatusNotFound, "measurement not found")
+	} else {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (s *Server) deleteMeasurement(c *gin.Context) {
+	result, err := s.DB.ExecContext(c, `
+		UPDATE fit_measurements
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0
+		AND (kind<>'initial' OR NOT EXISTS(
+			SELECT 1 FROM fit_measurements WHERE kind='progress' AND is_deleted=0))`,
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if deleted, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+		return
+	} else if deleted > 0 {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	var kind string
+	err = s.DB.QueryRowContext(c, `
+		SELECT kind FROM fit_measurements WHERE id=? AND is_deleted=0`, c.Param("id")).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeError(c, http.StatusNotFound, "measurement not found")
+		return
+	}
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if kind == "initial" {
+		writeError(c, http.StatusConflict, "initial setup cannot be deleted while progress measurements exist")
+		return
+	}
+	writeError(c, http.StatusConflict, "measurement could not be deleted")
 }
 
 func (s *Server) fitDashboard(c *gin.Context) {

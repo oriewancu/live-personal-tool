@@ -31,6 +31,28 @@ Ext.define('LivePersonalTool.view.Fit', {
         }
       }
     });
+    var measurementStore = Ext.create('Ext.data.Store', {
+      fields: ['id', 'measuredOn', 'kind', 'weightKg', 'heightCm', 'waistCm', 'neckCm', 'restingHeartRateBpm', 'notes', 'bmi'],
+      pageSize: 10,
+      autoLoad: true,
+      proxy: {
+        type: 'ajax',
+        url: '/api/v1/fit/measurements?paginate=true',
+        headers: { 'X-Client-ID': Api.getClientID() },
+        reader: { type: 'json', rootProperty: 'data', totalProperty: 'total' },
+        listeners: {
+          exception: function (proxy, response) {
+            var message = 'Could not load progress history.';
+            try {
+              message = Ext.decode(response.responseText).error || message;
+            } catch (error) {
+              // Keep the generic message for non-JSON network failures.
+            }
+            Ext.Msg.alert('Load failed', Ext.String.htmlEncode(message));
+          }
+        }
+      }
+    });
     var activityFilterStore = Api.store('/fit/activities', ['id', 'name']);
 
     me.items = [{
@@ -66,7 +88,7 @@ Ext.define('LivePersonalTool.view.Fit', {
     }, {
       xtype: 'panel',
       cls: 'lpt-card',
-      title: 'Progress history',
+      title: 'Progress chart',
       margin: '0 10 12 0',
       bodyPadding: 12,
       layout: 'fit',
@@ -104,6 +126,62 @@ Ext.define('LivePersonalTool.view.Fit', {
     }, {
       xtype: 'panel',
       cls: 'lpt-card',
+      title: 'Progress history',
+      margin: '0 10 12 0',
+      items: [{
+        xtype: 'grid',
+        itemId: 'measurementGrid',
+        minHeight: 280,
+        store: measurementStore,
+        tbar: [
+          { xtype: 'datefield', emptyText: 'From', itemId: 'measurementFrom', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function () { me.filterMeasurements(); }, scope: me } },
+          { xtype: 'datefield', emptyText: 'To', itemId: 'measurementTo', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: function () { me.filterMeasurements(); }, scope: me } },
+          { text: 'Clear Filters', handler: function () {
+            me.down('#measurementFrom').reset();
+            me.down('#measurementTo').reset();
+            me.filterMeasurements();
+          } }
+        ],
+        columns: [
+          { text: 'Date', dataIndex: 'measuredOn', width: 110 },
+          { text: 'Type', dataIndex: 'kind', flex:1, renderer: function (value) { return value === 'initial' ? 'Initial setup' : 'Progress'; } },
+          { text: 'Weight', dataIndex: 'weightKg', renderer: function (value) { return value + ' kg'; } },
+          { text: 'Height', dataIndex: 'heightCm', renderer: function (value) { return value + ' cm'; } },
+          { text: 'BMI', dataIndex: 'bmi', renderer: function (value) { return Number(value).toFixed(1); } },
+          { text: 'Waist', dataIndex: 'waistCm', renderer: function (value) { return value ? value + ' cm' : '—'; } },
+          { text: 'Neck', dataIndex: 'neckCm', renderer: function (value) { return value ? value + ' cm' : '—'; } },
+          { text: 'Resting HR', dataIndex: 'restingHeartRateBpm', renderer: function (value) { return value || '—'; } },
+          { text: 'Notes', dataIndex: 'notes', flex:1, renderer: function (value) { return value || '—'; } },
+          {
+            xtype: 'actioncolumn',
+            text: 'Actions',
+            width: 104,
+            tdCls: 'lpt-maintenance-actions',
+            items: [{
+              iconCls: 'x-fa fa-edit',
+              tooltip: 'Edit measurement',
+              handler: function (actionGrid, rowIndex) {
+                me.editMeasurement(actionGrid.getStore().getAt(rowIndex));
+              }
+            }, {
+              iconCls: 'x-fa fa-trash',
+              tooltip: 'Delete measurement',
+              handler: function (actionGrid, rowIndex) {
+                me.deleteMeasurement(actionGrid.getStore().getAt(rowIndex));
+              }
+            }]
+          }
+        ],
+        dockedItems: [{
+          xtype: 'pagingtoolbar',
+          store: measurementStore,
+          dock: 'bottom',
+          displayInfo: true
+        }]
+      }]
+    }, {
+      xtype: 'panel',
+      cls: 'lpt-card',
       title: 'Activity log',
       margin: '0 10 12 0',
       items: [{
@@ -134,6 +212,7 @@ Ext.define('LivePersonalTool.view.Fit', {
           { text: 'Distance', dataIndex: 'distanceKm', width: 100, renderer: function (value) { return value ? value + ' km' : '—'; } },
           { text: 'Calories', dataIndex: 'calories', width: 100, renderer: function (value) { return value || '—'; } },
           { text: 'Effort', dataIndex: 'perceivedEffort', width: 90, renderer: function (value) { return value ? value + ' / 5' : '—'; } },
+          { text: 'Notes', dataIndex: 'notes', flex: 1, renderer: function (value) { return value || '—'; } },
           {
             xtype: 'actioncolumn',
             text: 'Actions',
@@ -201,6 +280,7 @@ Ext.define('LivePersonalTool.view.Fit', {
       }
     });
     me.down('#activityGrid').getStore().load();
+    me.down('#measurementGrid').getStore().load();
     me.loadChart();
   },
 
@@ -219,6 +299,25 @@ Ext.define('LivePersonalTool.view.Fit', {
     proxy.setExtraParam('from', from ? fromField.getSubmitValue() : '');
     proxy.setExtraParam('to', to ? toField.getSubmitValue() : '');
     me.down('#activityGrid').getStore().loadPage(1);
+  },
+
+  filterMeasurements: function () {
+    var me = this;
+    if (!me.rendered) { return; }
+    var fromField = me.down('#measurementFrom');
+    var toField = me.down('#measurementTo');
+    var from = fromField.getValue();
+    var to = toField.getValue();
+    if (from && to && from > to) {
+      Ext.Msg.alert('Invalid date range', 'The start date must not be after the end date.');
+      return;
+    }
+    var params = new URLSearchParams({ paginate: 'true' });
+    if (from) { params.set('from', fromField.getSubmitValue()); }
+    if (to) { params.set('to', toField.getSubmitValue()); }
+    var store = me.down('#measurementGrid').getStore();
+    store.getProxy().setUrl('/api/v1/fit/measurements?' + params.toString());
+    store.loadPage(1);
   },
 
   loadChart: function () {
@@ -246,20 +345,42 @@ Ext.define('LivePersonalTool.view.Fit', {
     });
   },
 
-  openMeasurementWindow: function (kind) {
+  editMeasurement: function (record) {
+    this.openMeasurementWindow(record.get('kind'), record);
+  },
+
+  deleteMeasurement: function (record) {
+    var me = this;
+    Ext.Msg.confirm('Delete measurement?', 'Delete the measurement recorded on ' + Ext.String.htmlEncode(record.get('measuredOn')) + '?', function (answer) {
+      if (answer !== 'yes') { return; }
+      Api.request({
+        url: '/fit/measurements/' + encodeURIComponent(record.get('id')),
+        method: 'DELETE',
+        success: function () {
+          me.refreshData();
+          Api.toast('Measurement deleted.');
+        },
+        failure: function (message) {
+          Ext.Msg.alert('Delete failed', Ext.String.htmlEncode(message));
+        }
+      });
+    });
+  },
+
+  openMeasurementWindow: function (kind, record) {
     var me = this;
     var form = Ext.create('Ext.form.Panel', {
       bodyPadding: 16,
       scrollable: true,
       defaults: { anchor: '100%', allowBlank: true },
       items: [
-        { xtype: 'datefield', name: 'measuredOn', fieldLabel: 'Date', format: 'Y-m-d', submitFormat: 'Y-m-d', allowBlank: false, value: new Date() },
-        { xtype: 'numberfield', name: 'weightKg', fieldLabel: 'Weight (kg)', minValue: 1, allowBlank: false },
-        { xtype: 'numberfield', name: 'heightCm', fieldLabel: 'Height (cm)', minValue: 1, allowBlank: false },
-        { xtype: 'numberfield', name: 'waistCm', fieldLabel: 'Waist (cm)', minValue: 0 },
-        { xtype: 'numberfield', name: 'neckCm', fieldLabel: 'Neck (cm)', minValue: 0 },
-        { xtype: 'numberfield', name: 'restingHeartRateBpm', fieldLabel: 'Resting heart rate (bpm)', minValue: 1, allowDecimals: false },
-        { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes' }
+        { xtype: 'datefield', name: 'measuredOn', fieldLabel: 'Date', format: 'Y-m-d', submitFormat: 'Y-m-d', allowBlank: false, value: record ? record.get('measuredOn') : new Date() },
+        { xtype: 'numberfield', name: 'weightKg', fieldLabel: 'Weight (kg)', minValue: 1, allowBlank: false, value: record && record.get('weightKg') },
+        { xtype: 'numberfield', name: 'heightCm', fieldLabel: 'Height (cm)', minValue: 1, allowBlank: false, value: record && record.get('heightCm') },
+        { xtype: 'numberfield', name: 'waistCm', fieldLabel: 'Waist (cm)', minValue: 0, value: record && record.get('waistCm') },
+        { xtype: 'numberfield', name: 'neckCm', fieldLabel: 'Neck (cm)', minValue: 0, value: record && record.get('neckCm') },
+        { xtype: 'numberfield', name: 'restingHeartRateBpm', fieldLabel: 'Resting heart rate (bpm)', minValue: 1, allowDecimals: false, value: record && record.get('restingHeartRateBpm') },
+        { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes', value: record && record.get('notes') }
       ],
       buttons: [{
         text: 'Save',
@@ -271,15 +392,16 @@ Ext.define('LivePersonalTool.view.Fit', {
           });
           data.weightKg = Number(data.weightKg);
           data.heightCm = Number(data.heightCm);
-          Api.saveJSON('/fit/measurements', data, function () {
+          data.kind = kind;
+          Api.saveJSON('/fit/measurements' + (record ? '/' + encodeURIComponent(record.get('id')) : ''), data, function () {
             button.up('window').close();
             me.refreshData();
-          });
+          }, record ? 'PUT' : 'POST');
         }
       }, { text: 'Cancel', handler: function (button) { button.up('window').close(); } }]
     });
     Ext.create('Ext.window.Window', {
-      title: kind === 'initial' ? 'Initial Fit Track setup' : 'Add progress',
+      title: record ? 'Edit progress' : (kind === 'initial' ? 'Initial Fit Track setup' : 'Add progress'),
       modal: true,
       width: Math.min(520, Ext.Element.getViewportWidth() - 32),
       maxHeight: Ext.Element.getViewportHeight() - 32,

@@ -127,6 +127,77 @@ func TestFitTrackRequiresInitialSetupAndAcceptsInlineActivity(t *testing.T) {
 	}
 }
 
+func TestMeasurementsCanBeFilteredPaginatedUpdatedAndDeleted(t *testing.T) {
+	router := testRouter(t)
+	initial := perform(router, http.MethodPost, "/api/v1/fit/measurements", map[string]any{
+		"measuredOn": "2026-01-01", "kind": "initial", "weightKg": 70, "heightCm": 170,
+	})
+	if initial.Code != http.StatusCreated {
+		t.Fatalf("create initial measurement status = %d, body = %s", initial.Code, initial.Body.String())
+	}
+	initialID := responseJSON(t, initial)["id"].(string)
+
+	measurements := make([]string, 0, 2)
+	for _, input := range []map[string]any{
+		{"measuredOn": "2026-03-02", "kind": "progress", "weightKg": 69, "heightCm": 170},
+		{"measuredOn": "2026-04-03", "kind": "progress", "weightKg": 68, "heightCm": 170},
+	} {
+		created := perform(router, http.MethodPost, "/api/v1/fit/measurements", input)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create progress measurement status = %d, body = %s", created.Code, created.Body.String())
+		}
+		measurements = append(measurements, responseJSON(t, created)["id"].(string))
+	}
+
+	query := "/api/v1/fit/measurements?from=2026-03-01&to=2026-04-30&start=0&limit=1"
+	first := perform(router, http.MethodGet, query, nil)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first measurement page status = %d, body = %s", first.Code, first.Body.String())
+	}
+	firstResult := responseJSON(t, first)
+	firstPage := firstResult["data"].([]any)
+	if firstResult["total"] != float64(2) || len(firstPage) != 1 ||
+		firstPage[0].(map[string]any)["measuredOn"] != "2026-04-03" {
+		t.Fatalf("first measurement page = %+v, want one latest row and total 2", firstResult)
+	}
+
+	second := perform(router, http.MethodGet, strings.Replace(query, "start=0", "start=1", 1), nil)
+	secondPage := responseJSON(t, second)["data"].([]any)
+	if second.Code != http.StatusOK || len(secondPage) != 1 ||
+		secondPage[0].(map[string]any)["measuredOn"] != "2026-03-02" {
+		t.Fatalf("second measurement page status = %d, body = %s", second.Code, second.Body.String())
+	}
+	if invalid := perform(router, http.MethodGet, "/api/v1/fit/measurements?from=2026-04-30&to=2026-03-01", nil); invalid.Code != http.StatusBadRequest {
+		t.Fatalf("reversed measurement date range status = %d, want 400", invalid.Code)
+	}
+
+	updated := perform(router, http.MethodPut, "/api/v1/fit/measurements/"+measurements[0], map[string]any{
+		"measuredOn": "2026-03-05", "kind": "progress", "weightKg": 68.5, "heightCm": 170,
+		"waistCm": 82, "notes": "Updated measurement",
+	})
+	if updated.Code != http.StatusNoContent {
+		t.Fatalf("update measurement status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+	filtered := perform(router, http.MethodGet, "/api/v1/fit/measurements?from=2026-03-05&to=2026-03-05&paginate=true", nil)
+	filteredResult := responseJSON(t, filtered)
+	filteredRows := filteredResult["data"].([]any)
+	if filtered.Code != http.StatusOK || filteredResult["total"] != float64(1) || len(filteredRows) != 1 ||
+		filteredRows[0].(map[string]any)["notes"] != "Updated measurement" {
+		t.Fatalf("updated measurement filter response = %+v", filteredResult)
+	}
+
+	if blocked := perform(router, http.MethodDelete, "/api/v1/fit/measurements/"+initialID, nil); blocked.Code != http.StatusConflict {
+		t.Fatalf("delete initial measurement with progress status = %d, want 409", blocked.Code)
+	}
+	deleted := perform(router, http.MethodDelete, "/api/v1/fit/measurements/"+measurements[0], nil)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete progress measurement status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	if deleted = perform(router, http.MethodDelete, "/api/v1/fit/measurements/"+measurements[0], nil); deleted.Code != http.StatusNotFound {
+		t.Fatalf("repeated delete measurement status = %d, want 404", deleted.Code)
+	}
+}
+
 func TestActivityLogCanBeUpdatedAndDeleted(t *testing.T) {
 	router := testRouter(t)
 	activity := perform(router, http.MethodPost, "/api/v1/fit/activities", map[string]any{
