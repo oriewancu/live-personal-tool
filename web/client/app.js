@@ -3,6 +3,7 @@ Ext.form.field.Number.prototype.submitLocaleSeparator = false;
 Ext.application({
   name: 'LivePersonalTool',
   requires: [
+    'LivePersonalTool.override.form.field.Date',
     'LivePersonalTool.override.form.field.Text',
     'LivePersonalTool.service.Api',
     'LivePersonalTool.view.Main',

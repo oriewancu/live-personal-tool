@@ -117,8 +117,12 @@ func (s *Server) registerFitRoutes(api *gin.RouterGroup) {
 	fit.GET("/chart", s.fitChart)
 	fit.GET("/activities", s.listActivities)
 	fit.POST("/activities", s.createActivity)
+	fit.PUT("/activities/:id", s.updateActivity)
+	fit.DELETE("/activities/:id", s.deleteActivity)
 	fit.GET("/activity-logs", s.listActivityLogs)
 	fit.POST("/activity-logs", s.createActivityLog)
+	fit.PUT("/activity-logs/:id", s.updateActivityLog)
+	fit.DELETE("/activity-logs/:id", s.deleteActivityLog)
 }
 
 type measurement struct {
@@ -335,7 +339,30 @@ func (s *Server) fitChart(c *gin.Context) {
 }
 
 func (s *Server) listActivities(c *gin.Context) {
-	rows, err := s.DB.QueryContext(c, `SELECT id, name FROM activities WHERE is_deleted=0 ORDER BY name COLLATE NOCASE`)
+	start, limit, paginated, ok := masterPagination(c)
+	if !ok {
+		return
+	}
+	query := `FROM activities WHERE is_deleted=0`
+	args := make([]any, 0, 3)
+	if search := strings.TrimSpace(c.Query("name")); search != "" {
+		query += ` AND name LIKE ? COLLATE NOCASE`
+		args = append(args, "%"+search+"%")
+	}
+	total := 0
+	if paginated {
+		if err := s.DB.QueryRowContext(c, `SELECT COUNT(*) `+query, args...).Scan(&total); err != nil {
+			serverError(c, err)
+			return
+		}
+	}
+	selectQuery := `SELECT id, name ` + query + ` ORDER BY name COLLATE NOCASE`
+	selectArgs := append([]any(nil), args...)
+	if paginated {
+		selectQuery += ` LIMIT ? OFFSET ?`
+		selectArgs = append(selectArgs, limit, start)
+	}
+	rows, err := s.DB.QueryContext(c, selectQuery, selectArgs...)
 	if err != nil {
 		serverError(c, err)
 		return
@@ -352,6 +379,10 @@ func (s *Server) listActivities(c *gin.Context) {
 	}
 	if err := rows.Err(); err != nil {
 		serverError(c, err)
+		return
+	}
+	if paginated {
+		c.JSON(http.StatusOK, gin.H{"data": results, "total": total})
 		return
 	}
 	c.JSON(http.StatusOK, results)
@@ -381,6 +412,69 @@ func (s *Server) createActivity(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"id": id, "name": input.Name})
+}
+
+func (s *Server) updateActivity(c *gin.Context) {
+	var input struct {
+		Name string `json:"name"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	input.Name = strings.TrimSpace(input.Name)
+	if input.Name == "" {
+		writeError(c, http.StatusBadRequest, "activity name is required")
+		return
+	}
+	result, err := s.DB.ExecContext(c, `UPDATE activities
+		SET name=?,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		input.Name, database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if updated, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+	} else if updated == 0 {
+		writeError(c, http.StatusNotFound, "activity not found")
+	} else {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (s *Server) deleteActivity(c *gin.Context) {
+	result, err := s.DB.ExecContext(c, `UPDATE activities
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0
+		AND NOT EXISTS(SELECT 1 FROM activity_logs WHERE activity_id=activities.id)`,
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if deleted, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+		return
+	} else if deleted > 0 {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	var exists, used bool
+	err = s.DB.QueryRowContext(c, `SELECT
+		EXISTS(SELECT 1 FROM activities WHERE id=? AND is_deleted=0),
+		EXISTS(SELECT 1 FROM activity_logs WHERE activity_id=?)`, c.Param("id"), c.Param("id")).Scan(&exists, &used)
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if !exists {
+		writeError(c, http.StatusNotFound, "activity not found")
+	} else if used {
+		writeError(c, http.StatusConflict, "activity is referenced by activity logs and cannot be deleted")
+	} else {
+		writeError(c, http.StatusConflict, "activity could not be deleted")
+	}
 }
 
 func (s *Server) listActivityLogs(c *gin.Context) {
@@ -471,6 +565,96 @@ func (s *Server) createActivityLog(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+func (s *Server) updateActivityLog(c *gin.Context) {
+	var input struct {
+		ActivityID      string   `json:"activityId"`
+		ActivityName    string   `json:"activityName"`
+		PerformedOn     string   `json:"performedOn"`
+		DurationMinutes int      `json:"durationMinutes"`
+		DistanceKM      *float64 `json:"distanceKm"`
+		Calories        *int     `json:"calories"`
+		PerceivedEffort *int     `json:"perceivedEffort"`
+		Notes           string   `json:"notes"`
+	}
+	if !decodeJSON(c, &input) {
+		return
+	}
+	if err := validateDate(input.PerformedOn); err != nil {
+		writeError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if input.DurationMinutes <= 0 {
+		writeError(c, http.StatusBadRequest, "duration must be greater than zero")
+		return
+	}
+	if input.PerceivedEffort != nil && (*input.PerceivedEffort < 1 || *input.PerceivedEffort > 5) {
+		writeError(c, http.StatusBadRequest, "perceived effort must be between 1 and 5")
+		return
+	}
+	input.ActivityID = strings.TrimSpace(input.ActivityID)
+	if input.ActivityID == "" && strings.TrimSpace(input.ActivityName) != "" {
+		id, err := createActivityInDB(c, s, input.ActivityName)
+		if err != nil {
+			handleDBError(c, err)
+			return
+		}
+		input.ActivityID = id
+	}
+	if input.ActivityID == "" {
+		writeError(c, http.StatusBadRequest, "activity is required")
+		return
+	}
+	var activityExists bool
+	if err := s.DB.QueryRowContext(c, `SELECT EXISTS(SELECT 1 FROM activities WHERE id=? AND is_deleted=0)`,
+		input.ActivityID).Scan(&activityExists); err != nil {
+		serverError(c, err)
+		return
+	}
+	if !activityExists {
+		writeError(c, http.StatusNotFound, "activity not found")
+		return
+	}
+	result, err := s.DB.ExecContext(c, `
+		UPDATE activity_logs
+		SET activity_id=?,performed_on=?,duration_minutes=?,distance_km=?,calories=?,
+			perceived_effort=?,notes=?,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		input.ActivityID, input.PerformedOn, input.DurationMinutes, input.DistanceKM,
+		input.Calories, input.PerceivedEffort, strings.TrimSpace(input.Notes),
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		handleDBError(c, err)
+		return
+	}
+	if updated, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+	} else if updated == 0 {
+		writeError(c, http.StatusNotFound, "activity log not found")
+	} else {
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func (s *Server) deleteActivityLog(c *gin.Context) {
+	result, err := s.DB.ExecContext(c, `
+		UPDATE activity_logs
+		SET is_deleted=1,updated_at=?,last_modified_by=?,sync_status='PENDING'
+		WHERE id=? AND is_deleted=0`,
+		database.Timestamp(), clientID(c), c.Param("id"))
+	if err != nil {
+		serverError(c, err)
+		return
+	}
+	if deleted, err := result.RowsAffected(); err != nil {
+		serverError(c, err)
+		return
+	} else if deleted == 0 {
+		writeError(c, http.StatusNotFound, "activity log not found")
+		return
+	}
+	c.Status(http.StatusNoContent)
 }
 
 func createActivityInDB(c *gin.Context, s *Server, name string) (string, error) {

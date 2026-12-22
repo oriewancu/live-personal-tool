@@ -72,19 +72,19 @@ Ext.define('LivePersonalTool.view.Vehicle', {
         xtype: 'toolbar',
         cls: 'lpt-toolbar',
         items: [
-          { xtype: 'textfield', itemId: 'search', emptyText: 'Search maintenance', width: 135, enableKeyEvents: true, listeners: { keyup: { fn: me.reloadRecords, buffer: 350, scope: me } } },
           {
-            xtype: 'tagfield', itemId: 'vehicleFilter', width: 220, emptyText: 'All vehicles',
+            xtype: 'tagfield', itemId: 'vehicleFilter', emptyText: 'All vehicles',
             store: me.vehicleStore, displayField: 'name', valueField: 'id', queryMode: 'local',
             editable: false, filterPickList: true, listeners: { change: me.reloadRecords, scope: me }
           },
           {
-            xtype: 'tagfield', itemId: 'categoryFilter', width: 220, emptyText: 'All categories',
+            xtype: 'tagfield', itemId: 'categoryFilter', emptyText: 'All categories',
             store: me.categoryStore, displayField: 'name', valueField: 'id', queryMode: 'local',
             editable: false, filterPickList: true, listeners: { change: me.reloadRecords, scope: me }
           },
-          { xtype: 'datefield', itemId: 'fromDate', width: 115, emptyText: 'From', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: me.reloadRecords, scope: me } },
-          { xtype: 'datefield', itemId: 'toDate', width: 115, emptyText: 'To', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: me.reloadRecords, scope: me } },
+          { xtype: 'textfield', itemId: 'search', emptyText: 'Search maintenance', enableKeyEvents: true, listeners: { keyup: { fn: me.reloadRecords, buffer: 350, scope: me } } },
+          { xtype: 'datefield', itemId: 'fromDate', emptyText: 'From', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: me.reloadRecords, scope: me } },
+          { xtype: 'datefield', itemId: 'toDate', emptyText: 'To', format: 'Y-m-d', submitFormat: 'Y-m-d', listeners: { change: me.reloadRecords, scope: me } },
           { text: 'Clear filters', handler: function () { me.clearRecordFilters(); } }
         ]
       }, {

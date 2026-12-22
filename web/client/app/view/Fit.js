@@ -23,7 +23,7 @@ Ext.define('LivePersonalTool.view.Fit', {
           items: [
             { text: 'Add progress', handler: function () { me.addMeasurement(); } },
             { text: 'Add activity', handler: function () { me.addActivity(); } },
-            { text: 'Activity master', handler: function () { me.addActivityMaster(); } }
+            { text: 'Activity master', handler: function () { me.openActivityMaster(); } }
           ]
         }
       ]
@@ -31,7 +31,7 @@ Ext.define('LivePersonalTool.view.Fit', {
       xtype: 'container',
       itemId: 'fitStats',
       layout: { type: 'column' },
-      defaults: { xtype: 'panel', cls: 'lpt-card lpt-stat', columnWidth: 0.5, height: 125, margin: '0 10 12 0', bodyPadding: 10 },
+      defaults: { xtype: 'panel', cls: 'lpt-card lpt-stat', columnWidth: 0.25, height: 125, margin: '0 10 12 0', bodyPadding: 10 },
       items: [
         { itemId: 'weight', html: me.statHTML('Weight', '—', '') },
         { itemId: 'waist', html: me.statHTML('Waist', '—', '') },
@@ -63,7 +63,7 @@ Ext.define('LivePersonalTool.view.Fit', {
       items: [{
         xtype: 'cartesian',
         itemId: 'progressChart',
-        insetPadding: 20,
+        insetPadding: 40,
         store: { fields: ['date', 'weightKg', 'bmi'], data: [] },
         axes: [
           { type: 'numeric', position: 'left', fields: ['weightKg'], grid: true, minimum: 0 },
@@ -92,7 +92,40 @@ Ext.define('LivePersonalTool.view.Fit', {
           { text: 'Duration', dataIndex: 'durationMinutes', width: 100, renderer: function (value) { return value + ' min'; } },
           { text: 'Distance', dataIndex: 'distanceKm', width: 100, renderer: function (value) { return value ? value + ' km' : '—'; } },
           { text: 'Calories', dataIndex: 'calories', width: 100, renderer: function (value) { return value || '—'; } },
-          { text: 'Effort', dataIndex: 'perceivedEffort', width: 90, renderer: function (value) { return value ? value + ' / 5' : '—'; } }
+          { text: 'Effort', dataIndex: 'perceivedEffort', width: 90, renderer: function (value) { return value ? value + ' / 5' : '—'; } },
+          {
+            xtype: 'actioncolumn',
+            text: 'Actions',
+            width: 104,
+            tdCls: 'lpt-maintenance-actions',
+            items: [{
+              iconCls: 'x-fa fa-edit',
+              tooltip: 'Edit activity log',
+              handler: function (actionGrid, rowIndex) {
+                me.editActivityLog(actionGrid.getStore().getAt(rowIndex));
+              }
+            }, {
+              iconCls: 'x-fa fa-trash',
+              tooltip: 'Delete activity log',
+              handler: function (actionGrid, rowIndex) {
+                var record = actionGrid.getStore().getAt(rowIndex);
+                Ext.Msg.confirm('Delete activity log?', 'Delete the "' + Ext.String.htmlEncode(record.get('activityName')) + '" activity log?', function (answer) {
+                  if (answer !== 'yes') { return; }
+                  Api.request({
+                    url: '/fit/activity-logs/' + encodeURIComponent(record.get('id')),
+                    method: 'DELETE',
+                    success: function () {
+                      me.refreshData();
+                      Api.toast('Activity log deleted.');
+                    },
+                    failure: function (message) {
+                      Ext.Msg.alert('Delete failed', Ext.String.htmlEncode(message));
+                    }
+                  });
+                });
+              }
+            }]
+          }
         ]
       }]
     }];
@@ -191,17 +224,132 @@ Ext.define('LivePersonalTool.view.Fit', {
     }).show();
   },
 
-  addActivityMaster: function () {
-    Api.request({
-      url: '/fit/activities',
-      success: function () {
-        Ext.Msg.prompt('Activity master', 'Activity name', function (button, value) {
-          if (button === 'ok' && Ext.String.trim(value)) {
-            Api.saveJSON('/fit/activities', { name: Ext.String.trim(value) });
+  openActivityMaster: function () {
+    var store = Ext.create('Ext.data.Store', {
+      fields: ['id', 'name'],
+      pageSize: 10,
+      autoLoad: true,
+      proxy: {
+        type: 'ajax',
+        url: '/api/v1/fit/activities',
+        headers: { 'X-Client-ID': Api.getClientID() },
+        reader: { type: 'json', rootProperty: 'data', totalProperty: 'total' },
+        listeners: {
+          exception: function (proxy, response) {
+            var message = 'Could not load activity master.';
+            try {
+              message = Ext.decode(response.responseText).error || message;
+            } catch (error) {
+              // Keep the generic message for non-JSON network failures.
+            }
+            Ext.Msg.alert('Load failed', Ext.String.htmlEncode(message));
           }
-        });
+        }
       }
     });
+    var grid = Ext.create('Ext.grid.Panel', {
+      store: store,
+      border: false,
+      tbar: [{
+        text: 'Add',
+        handler: function () {
+          var record = Ext.create(store.getModel(), { name: '' });
+          store.insert(0, record);
+          grid.findPlugin('rowediting').startEdit(record, 0);
+        }
+      }, {
+        xtype: 'textfield',
+        itemId: 'nameSearch',
+        emptyText: 'Search by name',
+        width: 220,
+        listeners: {
+          change: {
+            buffer: 300,
+            fn: function (field) {
+              store.getProxy().setExtraParam('name', Ext.String.trim(field.getValue() || ''));
+              store.loadPage(1);
+            }
+          }
+        }
+      }],
+      plugins: [{
+        ptype: 'rowediting',
+        clicksToEdit: 2,
+        autoCancel: false,
+        saveBtnText: 'Save',
+        cancelBtnText: 'Cancel',
+        listeners: {
+          edit: function (editor, context) {
+            var record = context.record;
+            var isNew = record.phantom;
+            grid.setDisabled(true);
+            Api.request({
+              url: '/fit/activities' + (isNew ? '' : '/' + encodeURIComponent(record.get('id'))),
+              method: isNew ? 'POST' : 'PUT',
+              data: { name: Ext.String.trim(record.get('name')) },
+              success: function (response) {
+                if (isNew) { record.set('id', response.id); }
+                record.commit();
+                grid.setDisabled(false);
+                store.load();
+              },
+              failure: function (message) {
+                if (isNew) {
+                  store.remove(record);
+                } else {
+                  record.reject();
+                }
+                grid.setDisabled(false);
+                Ext.Msg.alert('Save failed', Ext.String.htmlEncode(message));
+              }
+            });
+          },
+          canceledit: function (editor, context) {
+            if (context.record.phantom) { store.remove(context.record); }
+          }
+        }
+      }],
+      columns: [
+        { text: 'Activity name', dataIndex: 'name', flex: 1, editor: { xtype: 'textfield', allowBlank: false } },
+        {
+          xtype: 'actioncolumn',
+          text: 'Action',
+          width: 70,
+          items: [{
+            iconCls: 'x-fa fa-trash',
+            tooltip: 'Delete',
+            handler: function (actionGrid, rowIndex) {
+              var record = actionGrid.getStore().getAt(rowIndex);
+              Ext.Msg.confirm('Delete activity?', 'Delete "' + Ext.String.htmlEncode(record.get('name')) + '"?', function (answer) {
+                if (answer !== 'yes') { return; }
+                Api.request({
+                  url: '/fit/activities/' + encodeURIComponent(record.get('id')),
+                  method: 'DELETE',
+                  success: function () { store.load(); },
+                  failure: function (message) {
+                    Ext.Msg.alert('Delete failed', Ext.String.htmlEncode(message));
+                  }
+                });
+              });
+            }
+          }]
+        }
+      ],
+      dockedItems: [{
+        xtype: 'pagingtoolbar',
+        store: store,
+        dock: 'bottom',
+        displayInfo: true
+      }]
+    });
+    Ext.create('Ext.window.Window', {
+      title: 'Activity master',
+      modal: true,
+      width: '50%',
+      height: 420,
+      layout: 'fit',
+      items: [grid]
+    }).show();
   },
 
   addActivity: function () {
@@ -250,6 +398,72 @@ Ext.define('LivePersonalTool.view.Fit', {
     });
     Ext.create('Ext.window.Window', {
       title: 'Add activity',
+      modal: true,
+      width: Math.min(560, Ext.Element.getViewportWidth() - 32),
+      maxHeight: Ext.Element.getViewportHeight() - 32,
+      layout: 'fit',
+      items: [form]
+    }).show();
+  },
+
+  editActivityLog: function (record) {
+    var me = this;
+    var activityStore = Api.store('/fit/activities', ['id', 'name']);
+    var form = Ext.create('Ext.form.Panel', {
+      bodyPadding: 16,
+      scrollable: true,
+      defaults: { anchor: '100%' },
+      items: [
+        {
+          xtype: 'combobox', name: 'activityId', fieldLabel: 'Activity', store: activityStore,
+          displayField: 'name', valueField: 'id', queryMode: 'local', editable: true,
+          forceSelection: false, allowBlank: false, emptyText: 'Choose or type a new activity'
+        },
+        { xtype: 'datefield', name: 'performedOn', fieldLabel: 'Date', format: 'Y-m-d', submitFormat: 'Y-m-d', allowBlank: false },
+        { xtype: 'numberfield', name: 'durationMinutes', fieldLabel: 'Duration (minutes)', minValue: 1, allowDecimals: false, allowBlank: false },
+        { xtype: 'numberfield', name: 'distanceKm', fieldLabel: 'Distance (km)', minValue: 0 },
+        { xtype: 'numberfield', name: 'calories', fieldLabel: 'Calories', minValue: 0, allowDecimals: false },
+        { xtype: 'numberfield', name: 'perceivedEffort', fieldLabel: 'Perceived effort (1–5)', minValue: 1, maxValue: 5, allowDecimals: false },
+        { xtype: 'textareafield', name: 'notes', fieldLabel: 'Notes' }
+      ],
+      buttons: [{
+        text: 'Save changes',
+        handler: function (button) {
+          if (!form.getForm().isValid()) { return; }
+          var data = form.getForm().getValues();
+          var combo = form.down('combobox');
+          var selected = combo.getSelection();
+          if (selected) {
+            data.activityId = selected.get('id');
+          } else {
+            data.activityName = Ext.String.trim(combo.getRawValue());
+            if (!data.activityName) {
+              Ext.Msg.alert('Validation failed', 'Activity is required.');
+              return;
+            }
+            delete data.activityId;
+          }
+          ['durationMinutes', 'distanceKm', 'calories', 'perceivedEffort'].forEach(function (key) {
+            if (data[key] === '') { delete data[key]; } else { data[key] = Number(data[key]); }
+          });
+          Api.saveJSON('/fit/activity-logs/' + encodeURIComponent(record.get('id')), data, function () {
+            button.up('window').close();
+            me.refreshData();
+          }, 'PUT');
+        }
+      }, { text: 'Cancel', handler: function (button) { button.up('window').close(); } }]
+    });
+    form.getForm().setValues({
+      activityId: record.get('activityId'),
+      performedOn: record.get('performedOn'),
+      durationMinutes: record.get('durationMinutes'),
+      distanceKm: record.get('distanceKm'),
+      calories: record.get('calories'),
+      perceivedEffort: record.get('perceivedEffort'),
+      notes: record.get('notes')
+    });
+    Ext.create('Ext.window.Window', {
+      title: 'Edit activity log',
       modal: true,
       width: Math.min(560, Ext.Element.getViewportWidth() - 32),
       maxHeight: Ext.Element.getViewportHeight() - 32,

@@ -37,24 +37,22 @@ Ext.define('LivePersonalTool.view.Backup', {
               accept: '.zip,application/zip',
               allowBlank: false,
               flex: 1
-            },
-            {
-              xtype: 'button',
-              text: 'Restore backup',
-              margin: '0 0 0 10',
-              handler: function () {
-                var fileField = me.down('[name=backup]');
-                var file = fileField.fileInputEl && fileField.fileInputEl.dom.files &&
-                  fileField.fileInputEl.dom.files[0];
-                if (!file) { Ext.Msg.alert('Select a file', 'Choose a backup ZIP file first.'); return; }
-                Ext.Msg.confirm('Replace local data?', 'This replaces the current database and uploaded images. Continue?', function (answer) {
-                  if (answer === 'yes') { me.restoreFile(file); }
-                });
-              }
             }
           ]
         }
-      ]
+      ],
+      buttons: [{
+        text: 'Restore backup',
+        handler: function () {
+          var fileField = me.down('[name=backup]');
+          var file = fileField.fileInputEl && fileField.fileInputEl.dom.files &&
+            fileField.fileInputEl.dom.files[0];
+          if (!file) { Ext.Msg.alert('Select a file', 'Choose a backup ZIP file first.'); return; }
+          Ext.Msg.confirm('Replace local data?', 'This replaces the current database and uploaded images. Continue?', function (answer) {
+            if (answer === 'yes') { me.restoreFile(file); }
+          });
+        }
+      }]
     }];
     me.callParent();
   },

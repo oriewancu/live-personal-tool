@@ -127,6 +127,145 @@ func TestFitTrackRequiresInitialSetupAndAcceptsInlineActivity(t *testing.T) {
 	}
 }
 
+func TestActivityLogCanBeUpdatedAndDeleted(t *testing.T) {
+	router := testRouter(t)
+	activity := perform(router, http.MethodPost, "/api/v1/fit/activities", map[string]any{
+		"name": "Activity log test " + time.Now().UTC().Format("20060102150405.000000000"),
+	})
+	if activity.Code != http.StatusCreated {
+		t.Fatalf("create activity status = %d, body = %s", activity.Code, activity.Body.String())
+	}
+	activityID := responseJSON(t, activity)["id"].(string)
+	created := perform(router, http.MethodPost, "/api/v1/fit/activity-logs", map[string]any{
+		"activityId": activityID, "performedOn": "2026-01-01", "durationMinutes": 30,
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create activity log status = %d, body = %s", created.Code, created.Body.String())
+	}
+	logID := responseJSON(t, created)["id"].(string)
+
+	updated := perform(router, http.MethodPut, "/api/v1/fit/activity-logs/"+logID, map[string]any{
+		"activityId": activityID, "performedOn": "2026-02-03", "durationMinutes": 45,
+		"distanceKm": 3.5, "calories": 210, "perceivedEffort": 4, "notes": "Updated log",
+	})
+	if updated.Code != http.StatusNoContent {
+		t.Fatalf("update activity log status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+
+	logs := perform(router, http.MethodGet, "/api/v1/fit/activity-logs", nil)
+	var activityLogs []map[string]any
+	if err := json.Unmarshal(logs.Body.Bytes(), &activityLogs); logs.Code != http.StatusOK || err != nil {
+		t.Fatalf("activity logs status = %d, body = %s, error = %v", logs.Code, logs.Body.String(), err)
+	}
+	var found map[string]any
+	for _, activityLog := range activityLogs {
+		if activityLog["id"] == logID {
+			found = activityLog
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("activity log %s not found after update", logID)
+	}
+	if found["performedOn"] != "2026-02-03" || found["durationMinutes"] != float64(45) ||
+		found["distanceKm"] != 3.5 || found["calories"] != float64(210) ||
+		found["perceivedEffort"] != float64(4) || found["notes"] != "Updated log" {
+		t.Fatalf("updated activity log = %+v", found)
+	}
+
+	deleted := perform(router, http.MethodDelete, "/api/v1/fit/activity-logs/"+logID, nil)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete activity log status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	logs = perform(router, http.MethodGet, "/api/v1/fit/activity-logs", nil)
+	activityLogs = nil
+	if err := json.Unmarshal(logs.Body.Bytes(), &activityLogs); logs.Code != http.StatusOK || err != nil {
+		t.Fatalf("activity logs after delete status = %d, body = %s, error = %v", logs.Code, logs.Body.String(), err)
+	}
+	for _, activityLog := range activityLogs {
+		if activityLog["id"] == logID {
+			t.Fatalf("deleted activity log %s remains in active list", logID)
+		}
+	}
+	if repeated := perform(router, http.MethodDelete, "/api/v1/fit/activity-logs/"+logID, nil); repeated.Code != http.StatusNotFound {
+		t.Fatalf("repeated delete activity log status = %d, want 404", repeated.Code)
+	}
+}
+
+func TestActivityMasterCRUDAndPaging(t *testing.T) {
+	router := testRouter(t)
+	uniqueName := "Activity " + time.Now().UTC().Format("20060102150405.000000000")
+	created := perform(router, http.MethodPost, "/api/v1/fit/activities", map[string]any{"name": uniqueName})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create activity status = %d, body = %s", created.Code, created.Body.String())
+	}
+	activityID := responseJSON(t, created)["id"].(string)
+
+	searchToken := strings.TrimPrefix(uniqueName, "Activity ")
+	paged := perform(router, http.MethodGet, "/api/v1/fit/activities?name="+searchToken+"&start=0&limit=10", nil)
+	if paged.Code != http.StatusOK {
+		t.Fatalf("paged activities status = %d, body = %s", paged.Code, paged.Body.String())
+	}
+	pagedResult := responseJSON(t, paged)
+	if pagedResult["total"] != float64(1) {
+		t.Fatalf("paged activities total = %v, want 1", pagedResult["total"])
+	}
+	if data := pagedResult["data"].([]any); len(data) != 1 {
+		t.Fatalf("paged activities data length = %d, want 1", len(data))
+	}
+
+	updated := perform(router, http.MethodPut, "/api/v1/fit/activities/"+activityID, map[string]any{"name": "Renamed " + searchToken})
+	if updated.Code != http.StatusNoContent {
+		t.Fatalf("update activity status = %d, body = %s", updated.Code, updated.Body.String())
+	}
+
+	log := perform(router, http.MethodPost, "/api/v1/fit/activity-logs", map[string]any{
+		"activityId": activityID, "performedOn": "2026-01-01", "durationMinutes": 30,
+	})
+	if log.Code != http.StatusCreated {
+		t.Fatalf("create activity log status = %d, body = %s", log.Code, log.Body.String())
+	}
+
+	if response := perform(router, http.MethodDelete, "/api/v1/fit/activities/"+activityID, nil); response.Code != http.StatusConflict {
+		t.Fatalf("delete referenced activity status = %d, body = %s, want 409", response.Code, response.Body.String())
+	}
+	logs := perform(router, http.MethodGet, "/api/v1/fit/activity-logs", nil)
+	var activityLogs []map[string]any
+	if err := json.Unmarshal(logs.Body.Bytes(), &activityLogs); logs.Code != http.StatusOK || err != nil {
+		t.Fatalf("activity logs after delete attempt status = %d, body = %s, error = %v", logs.Code, logs.Body.String(), err)
+	}
+	foundLog := false
+	for _, activityLog := range activityLogs {
+		if activityLog["activityName"] == "Renamed "+searchToken {
+			foundLog = true
+			break
+		}
+	}
+	if !foundLog {
+		t.Fatalf("activity logs = %+v, want renamed activity log retained", activityLogs)
+	}
+
+	unused := perform(router, http.MethodPost, "/api/v1/fit/activities", map[string]any{"name": "Unused " + searchToken})
+	if unused.Code != http.StatusCreated {
+		t.Fatalf("create unused activity status = %d, body = %s", unused.Code, unused.Body.String())
+	}
+	unusedID := responseJSON(t, unused)["id"].(string)
+	deleted := perform(router, http.MethodDelete, "/api/v1/fit/activities/"+unusedID, nil)
+	if deleted.Code != http.StatusNoContent {
+		t.Fatalf("delete unused activity status = %d, body = %s", deleted.Code, deleted.Body.String())
+	}
+	listed := perform(router, http.MethodGet, "/api/v1/fit/activities", nil)
+	var activities []map[string]any
+	if err := json.Unmarshal(listed.Body.Bytes(), &activities); listed.Code != http.StatusOK || err != nil {
+		t.Fatalf("unpaginated activities status = %d, body = %s, error = %v", listed.Code, listed.Body.String(), err)
+	}
+	for _, activity := range activities {
+		if activity["id"] == unusedID {
+			t.Fatalf("deleted activity %s remains in active list", unusedID)
+		}
+	}
+}
+
 func TestMaintenanceTargetsAndTotals(t *testing.T) {
 	router := testRouter(t)
 	vehicle := perform(router, http.MethodPost, "/api/v1/vehicles", map[string]any{

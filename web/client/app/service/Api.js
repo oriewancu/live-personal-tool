@@ -47,7 +47,14 @@ Ext.define('LivePersonalTool.service.Api', {
         type: 'ajax',
         url: '/api/v1' + url,
         headers: { 'X-Client-ID': this.getClientID() },
-        reader: { type: 'json', rootProperty: '' },
+        reader: {
+          type: 'json',
+          rootProperty: 'data',
+          totalProperty: 'total',
+          transform: function (data) {
+            return Ext.isArray(data) ? { data: data, total: data.length } : data;
+          }
+        },
         listeners: {
           exception: function (proxy, response) {
             var message = 'Could not load data.';
